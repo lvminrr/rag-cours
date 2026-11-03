@@ -4,6 +4,10 @@ Assistant de questions-réponses sur des supports de cours (PDF de slides). Il r
 
 Le projet est surtout un exercice de méthode : chaque choix technique (découpage, modèle d'embeddings, prompt, taille du LLM) a été **mesuré** sur un jeu de questions, avec un lot de développement et un lot de test séparés. Les changements qui n'ont rien apporté sont documentés au même titre que ceux qui ont marché.
 
+## Aperçu
+
+![Réponse avec citations](app_reponse.png)
+
 ## Pipeline
 
 ```
@@ -147,4 +151,4 @@ rebuild_index.py  reconstruit l'index
 2. Comparer avec un LLM via API, pour mesurer l'écart avec les modèles locaux.
 3. Ajouter un reranker ou une recherche hybride (BM25), surtout pour les slides faites surtout de chiffres.
 4. Étendre le corpus et ajouter des questions écrites par des étudiants.
-5. Conteneurisation (Docker) et déploiement de l'application.
+5. Conteneurisation (Docker) et déploiement de l'application.streamlit run app.py
