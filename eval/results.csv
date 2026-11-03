@@ -1,0 +1,4 @@
+label,model,split,n,hit@1,hit@4,mrr
+v3-e5-base,e5-base,dev,24,0.542,0.833,0.660
+v4-bge-m3,bge-m3,dev,24,0.708,0.958,0.802
+v4-bge-m3-test,bge-m3,test,12,0.833,1.000,0.903

@@ -1,0 +1,14 @@
+# environnement et IDE
+.venv/
+__pycache__/
+.idea/
+.env
+
+# données non publiables (supports de cours, index vectoriel)
+data/
+chroma_db/
+
+# jeu d'évaluation complet et réponses générées : ils reprennent le contenu des cours
+eval/questions.json
+eval/questions_demo.json
+eval/gen_*.md

@@ -1,0 +1,6 @@
+pymupdf
+sentence-transformers
+chromadb
+python-dotenv
+tqdm
+ollama

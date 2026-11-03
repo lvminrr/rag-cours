@@ -1,0 +1,2 @@
+label,llm,embeddings,split,n_cours,slide_retrouvee,refus_a_tort,sans_citation,citent_bonne_page,n_hors_cours,hors_cours_refuses
+gen_v6_qwen7b,qwen2.5:7b,bge-m3,dev,24,23,0,0,20,8,7
