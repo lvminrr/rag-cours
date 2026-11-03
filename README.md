@@ -106,6 +106,14 @@ ollama pull qwen2.5:7b          # ou qwen2.5:3b, plus rapide
 
 Pour changer de modèle d'embeddings, modifier `MODEL_KEY` dans `src/retrieval.py` puis reconstruire l'index. Pour changer de LLM, modifier `MODEL` dans `src/generation.py`.
 
+### Application web
+
+```
+streamlit run app.py
+```
+
+L'interface permet de choisir le modèle Ollama et le nombre de slides données au modèle, affiche la réponse en direct, puis la correspondance entre les numéros cités ([1], [2]...) et les slides sources, avec l'image de chaque slide. L'application suppose que l'index est déjà construit et que les PDF sont dans `data/cours/` pour afficher les images.
+
 ### Évaluation
 
 ```
@@ -128,6 +136,7 @@ eval/
   eval_retrieval.py     métriques de recherche (Hit@k, MRR)
   eval_generation.py    métriques de génération, fichier de réponses à relire
   show_problems.py      affiche les réponses signalées
+app.py            application web (Streamlit)
 main.py           boucle de questions en ligne de commande
 rebuild_index.py  reconstruit l'index
 ```
@@ -135,3 +144,7 @@ rebuild_index.py  reconstruit l'index
 ## Pistes d'amélioration
 
 1. Évaluer la **fidélité** et l'exactitude des réponses avec un modèle juge plus fort (RAGAS avec une API).
+2. Comparer avec un LLM via API, pour mesurer l'écart avec les modèles locaux.
+3. Ajouter un reranker ou une recherche hybride (BM25), surtout pour les slides faites surtout de chiffres.
+4. Étendre le corpus et ajouter des questions écrites par des étudiants.
+5. Conteneurisation (Docker) et déploiement de l'application.
