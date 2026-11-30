@@ -1,19 +1,18 @@
 import argparse
 import re
-from pathlib import Path
+import sys
 
+from src.corpus import index_is_stale, list_courses, reindex
 from src.generation import answer
-from src.ingestion import load_chunks
-from src.retrieval import DB_DIR, build_index
 
-# L'index n'est construit que s'il n'existe pas encore.
-# Pour le reconstruire (après avoir changé les PDF ou l'ingestion),
-# supprime le dossier chroma_db.
-if not Path(DB_DIR).exists():
-    chunks = load_chunks()
-    print(f"{len(chunks)} chunks à indexer...")
-    build_index(chunks)
-    print("Index créé.\n")
+if not list_courses():
+    sys.exit("Aucun cours : dépose tes PDF dans data/cours/ (ou importe-les depuis l'appli web).")
+
+# L'index est (re)construit automatiquement si les PDF de data/cours ont changé.
+if index_is_stale():
+    print("Les cours ont changé : construction de l'index...")
+    result = reindex()
+    print(f"Index créé : {result['n_chunks']} chunks.\n")
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--llm", default=None,

@@ -7,7 +7,9 @@ from pathlib import Path
 import chromadb
 from sentence_transformers import SentenceTransformer
 
-DB_DIR = str(Path(__file__).resolve().parent.parent / "chroma_db")
+from src.paths import DB_DIR as _DB_PATH
+
+DB_DIR = str(_DB_PATH)
 
 # Pour changer de modèle d'embeddings : modifie seulement MODEL_KEY,
 # puis relance rebuild_index.py (l'index doit être refait avec le même modèle).
@@ -47,14 +49,32 @@ def get_collection():
     return _collection
 
 
+def clear_index():
+    """Supprime l'index (par exemple quand il n'y a plus aucun cours)."""
+    global _collection, _bm25
+    try:
+        chromadb.PersistentClient(path=DB_DIR).delete_collection(COLLECTION)
+    except Exception:
+        pass
+    _collection, _bm25 = None, None
+
+
+def indexed_sources() -> set[str]:
+    """Noms des fichiers PDF présents dans l'index (vide s'il n'y a pas d'index)."""
+    try:
+        metas = get_collection().get(include=["metadatas"])["metadatas"]
+    except Exception:
+        return set()
+    return {m["source"] for m in metas}
+
+
 def build_index(chunks: list[dict]):
     """Calcule les embeddings des chunks et les stocke dans ChromaDB."""
     global _collection, _bm25
+    clear_index()  # on repart de zéro à chaque indexation
+    if not chunks:
+        return None
     client = chromadb.PersistentClient(path=DB_DIR)
-    try:
-        client.delete_collection(COLLECTION)  # on repart de zéro à chaque indexation
-    except Exception:
-        pass
     collection = client.create_collection(COLLECTION, metadata={"hnsw:space": "cosine"})
 
     texts = [CFG["passage"] + c["text"] for c in chunks]

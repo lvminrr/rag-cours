@@ -12,3 +12,7 @@ chroma_db/
 eval/questions.json
 eval/questions_demo.json
 eval/gen_*.md
+# application empaquetée
+build/
+dist/
+build_log.txt

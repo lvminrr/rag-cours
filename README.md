@@ -95,10 +95,24 @@ Le fichier complet n'est pas publié : ses réponses de référence reprennent l
 - **Le lot `dev` a servi à régler le prompt et le choix des modèles.** La génération n'a pas encore été évaluée sur le lot `test`.
 - **Exactitude non mesurée automatiquement** : les compteurs de génération détectent les refus, les citations manquantes et les citations d'une mauvaise page, mais pas une réponse citée et fausse. Il n'y a pas encore de juge automatique.
 - **Une question hors cours sur huit reçoit encore une réponse**, avec les deux modèles testés.
-- **Un seul corpus** : deux cours de statistiques, 96 chunks. Les résultats ne se généralisent pas à d'autres documents sans nouvelle mesure.
+- **Un seul corpus évalué** : deux cours de statistiques, 96 chunks. On peut importer d'autres cours, mais les scores ci-dessus ne s'y appliquent pas sans nouvelle mesure ; le nettoyage du texte (`FOOTER_PREFIX`, `CHAR_FIXES`) a été réglé pour ces PDF.
 - **Vitesse** : le modèle 7B met 20 à 40 secondes par réponse sur CPU, ce qui est lent pour un usage interactif.
 
-## Installation et utilisation
+## Application de bureau (Windows)
+
+Une application à télécharger, pensée pour quelqu'un qui ne connaît rien à l'IA : on y ajoute ses cours en PDF (glisser-déposer), on pose ses questions, et chaque réponse renvoie à la page du cours, qu'on peut ouvrir d'un clic. Aucun jargon à l'écran : on choisit entre le **mode privé** (gratuit, tout reste sur l'ordinateur) et le **mode en ligne** (rapide, payant).
+
+**Pour la partager :** construire l'archive (voir plus bas), puis envoyer `dist/Assistant-de-revision-windows.zip`. La personne décompresse le dossier et double-clique sur `Assistant de revision.exe`. Le fichier `LISEZ-MOI.txt` du dossier explique la suite :
+
+- à la première ouverture, l'application télécharge l'outil qui lit les cours (`bge-m3`, environ 2,3 Go, une seule fois) avec une barre de progression ;
+- **mode privé** : l'application guide l'installation du logiciel gratuit [Ollama](https://ollama.com/download), le démarre si besoin, puis installe l'assistant (version complète 4,7 Go ou légère 1,9 Go) d'un clic ;
+- **mode en ligne** : chacun colle sa propre clé Anthropic dans les réglages (elle reste sur son ordinateur).
+
+Les cours, l'index et la clé de chaque utilisateur sont rangés dans `%APPDATA%\AssistantRevision`, pas dans le dossier de l'application. Un cours retiré part dans une corbeille et peut être remis avec « Annuler ».
+
+L'application n'est pas signée : Windows peut afficher « Windows a protégé votre ordinateur » ; il faut cliquer sur « Informations complémentaires » puis « Exécuter quand même ».
+
+## Installation pour le développement
 
 Prérequis : Python 3.11 ou plus, et [Ollama](https://ollama.com/download) ou une clé API Anthropic.
 
@@ -109,34 +123,19 @@ pip install -r requirements.txt
 ollama pull qwen2.5:7b          # ou qwen2.5:3b, plus rapide
 ```
 
-1. Déposer les PDF de cours dans `data/cours/` (ce dossier n'est pas versionné).
-2. Construire l'index : `python rebuild_index.py` (le modèle `bge-m3`, environ 2 Go, est téléchargé au premier lancement).
-3. Poser des questions : `python main.py`.
+- **Application** : `python -m appli.launcher` ouvre l'application dans sa propre fenêtre (Microsoft Edge en mode application). Pour travailler sur l'interface dans un navigateur : `python -m uvicorn appli.server:app --port 8765`, puis ouvrir http://127.0.0.1:8765.
+- **Ligne de commande** : `python main.py` (ou `python main.py --llm claude-opus-5-5`). Les PDF vont dans `data/cours/` ; `main.py` reconstruit l'index si les cours ont changé, `python rebuild_index.py` le fait à la demande.
+- **Construire l'application à partager** : `pip install pyinstaller`, puis `python packaging\build.py`. Résultat : `dist\Assistant de revision\` et l'archive `dist\Assistant-de-revision-windows.zip` (environ 1 Go, surtout PyTorch). Une version Mac devrait être construite sur un Mac.
 
-Pour changer de modèle d'embeddings, modifier `MODEL_KEY` dans `src/retrieval.py` puis reconstruire l'index. Pour changer de LLM, modifier `MODEL` dans `src/generation.py`, ou passer `--llm` (`python main.py --llm qwen2.5:7b`).
+En développement, les données restent dans le projet (`data/cours`, `chroma_db`, `.env`) ; la variable `RAG_DATA_DIR` permet de les mettre ailleurs (c'est ce que fait l'application empaquetée).
 
-### Utiliser Claude au lieu d'un modèle local
+Pour changer de modèle d'embeddings, modifier `MODEL_KEY` dans `src/retrieval.py` puis reconstruire l'index. Pour changer le modèle local par défaut, modifier `MODEL` dans `src/generation.py`.
 
-Sans GPU, les modèles locaux sont lents. L'application peut aussi utiliser Claude par l'API Anthropic :
+### Mode en ligne (Claude)
 
-1. Créer une clé sur [console.anthropic.com](https://console.anthropic.com/) (service payant, facturé à l'usage).
-2. Créer un fichier `.env` à la racine du projet (il est ignoré par git) :
-   ```
-   ANTHROPIC_API_KEY=sk-ant-...
-   ```
-3. Dans la barre latérale de l'application, choisir le fournisseur **Claude (API)** au lieu de **Ollama (local)**, puis le modèle. En ligne de commande : `python main.py --llm claude-opus-5-5`.
+Les modèles proposés sont `claude-opus-5-5` (« Le plus précis », par défaut), `claude-sonnet-5-5` (« Équilibré ») et `claude-haiku-5-5` (« Le plus rapide »). L'effort de réflexion est réglé sur `low` (`CLAUDE_EFFORT` dans `src/generation.py`), suffisant pour des réponses courtes à partir d'extraits. En cas de refus de sécurité, l'API relance la requête sur un modèle de secours (`fallbacks="default"`). En développement, la clé peut aussi être mise dans un fichier `.env` (`ANTHROPIC_API_KEY=sk-ant-...`, ignoré par git).
 
-Les modèles proposés sont `claude-opus-5-5` (le plus fiable), `claude-sonnet-5-5` et `claude-haiku-5-5` (le plus rapide et le moins cher). L'effort de réflexion est réglé sur `low` (`CLAUDE_EFFORT` dans `src/generation.py`), suffisant pour des réponses courtes à partir d'extraits. En cas de refus de sécurité, l'API relance la requête sur un modèle de secours (`fallbacks="default"`).
-
-**Attention :** avec Claude, la question et les extraits de cours retrouvés sont envoyés à l'API Anthropic. Ollama reste l'option entièrement locale.
-
-### Application web
-
-```
-streamlit run app.py
-```
-
-L'interface permet de choisir le fournisseur (Ollama en local ou Claude par API), le modèle et le nombre de slides données au modèle, affiche la réponse en direct, puis la correspondance entre les numéros cités ([1], [2]...) et les slides sources, avec l'image de chaque slide. L'application suppose que l'index est déjà construit et que les PDF sont dans `data/cours/` pour afficher les images.
+**Attention :** en mode en ligne, la question et les extraits de cours retrouvés sont envoyés à l'API Anthropic. Le mode privé (Ollama) reste entièrement local.
 
 ### Évaluation
 
@@ -157,12 +156,19 @@ Les résultats sont ajoutés à `eval/results.csv` (recherche) et `eval/results_
 src/
   ingestion.py    extraction des PDF, nettoyage, découpage en chunks
   retrieval.py    embeddings, index ChromaDB, recherche
-  generation.py   prompt, appel au LLM, extraction des citations
+  generation.py   prompt, appel au LLM (Ollama ou Claude), extraction des citations
+  corpus.py       import, suppression (corbeille) et réindexation des cours
+  paths.py        emplacement des données (projet ou dossier de l'utilisateur)
+appli/
+  server.py       serveur local (FastAPI) : cours, questions en direct, pages en image, modes
+  static/         interface (HTML, CSS, JavaScript, sans dépendance externe)
+  launcher.py     démarre le serveur et ouvre la fenêtre de l'application
+packaging/
+  build.py        construit l'application Windows (PyInstaller) et l'archive à partager
 eval/
   eval_retrieval.py     métriques de recherche (Hit@k, MRR)
   eval_generation.py    métriques de génération, fichier de réponses à relire
   show_problems.py      affiche les réponses signalées
-app.py            application web (Streamlit)
 main.py           boucle de questions en ligne de commande
 rebuild_index.py  reconstruit l'index
 ```
@@ -174,4 +180,4 @@ rebuild_index.py  reconstruit l'index
 2. Mesurer Claude sur le jeu d'évaluation (`eval_generation.py --llm claude-opus-5-5`) pour comparer avec les modèles locaux.
 3. Ajouter un reranker (cross-encoder, par exemple `bge-reranker-v2-m3`) : la recherche hybride BM25 a été testée sans gain (v5).
 4. Étendre le corpus et ajouter des questions écrites par des étudiants.
-5. Conteneurisation (Docker) et déploiement de l'application.
+5. Signer l'application Windows et fournir un installateur ; construire une version Mac.

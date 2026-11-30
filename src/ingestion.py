@@ -1,7 +1,7 @@
 from pathlib import Path
 import pymupdf
 
-COURS_DIR = Path(__file__).resolve().parent.parent / "data" / "cours"
+from src.paths import COURS_DIR
 FOOTER_PREFIX = "Advanced Statistical Analysis"
 MIN_CHARS = 150
 CHUNK_SIZE = 2000  # une slide tient presque toujours dans un seul chunk

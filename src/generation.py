@@ -6,10 +6,12 @@ from dotenv import load_dotenv
 
 from src.retrieval import search
 
-load_dotenv()  # lit ANTHROPIC_API_KEY dans le fichier .env (ignoré par git)
+from src.paths import ENV_FILE
+
+load_dotenv(ENV_FILE)  # lit ANTHROPIC_API_KEY (fichier .env du projet, ou réglages de l'utilisateur)
 
 # Un nom qui commence par "claude" passe par l'API Anthropic, tout autre nom par Ollama.
-MODEL = "qwen2.5:3b"
+MODEL = "qwen2.5:7b"  # 0 refus à tort sur le lot dev, contre 3 pour le 3B
 CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 # Effort de réflexion de Claude : "low" suffit pour des réponses courtes à partir
 # d'extraits fournis et garde des réponses rapides ; "medium" ou "high" pour comparer.

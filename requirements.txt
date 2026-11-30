@@ -4,5 +4,8 @@ chromadb
 python-dotenv
 tqdm
 ollama
-streamlit
 anthropic
+fastapi
+uvicorn[standard]
+python-multipart
+# pour construire l application Windows : pyinstaller
