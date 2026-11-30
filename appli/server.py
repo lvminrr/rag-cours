@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import src.generation as gen
-from src import corpus
+from src import corpus, study
 from src.paths import COURS_DIR, ENV_FILE
 from src.retrieval import CFG, get_model, indexed_sources, search
 
@@ -49,10 +49,13 @@ jobs: dict[str, dict] = {}      # tâches longues : préparation, indexation, in
 
 # ---------- tâches de fond ----------
 
-def start_job(kind: str, target, *args) -> str:
-    """Lance une tâche longue dans un fil séparé ; l'interface suit sa progression."""
-    for job_id, job in jobs.items():
-        if job["kind"] == kind and job["state"] == "running":
+def start_job(kind: str, target, *args, single: bool = True) -> str:
+    """Lance une tâche longue dans un fil séparé ; l'interface suit sa progression.
+
+    single : une seule tâche de ce type à la fois (préparation, indexation, installation).
+    """
+    for job_id, job in list(jobs.items()):
+        if single and job["kind"] == kind and job["state"] == "running":
             job["again"] = True  # déjà en cours : elle sera refaite une fois à la fin
             return job_id
     job_id = uuid.uuid4().hex[:8]
@@ -305,6 +308,9 @@ def friendly_error(err: Exception, mode: str) -> str:
     name = type(err).__name__
     if mode == "private" and isinstance(err, ConnectionError):
         return "L'assistant privé ne répond pas. Vérifie qu'Ollama est bien démarré, puis réessaie."
+    if mode == "private" and "Timeout" in name:
+        return ("L'assistant privé ne répond plus. Ferme Ollama (icône près de l'horloge → Quit Ollama), "
+                "rouvre-le depuis le menu Démarrer, puis réessaie.")
     if name == "AuthenticationError":
         return "Ta clé pour le mode en ligne est refusée. Vérifie-la dans les réglages."
     if name == "RateLimitError":
@@ -326,6 +332,18 @@ def event(**data) -> str:
 def ask(body: AskIn):
     model = body.model or (gen.CLAUDE_MODELS[0] if body.mode == "online" else gen.MODEL)
     k = max(2, min(body.k, 6))
+
+    def chat():
+        """Salutation, remerciement, « qui es-tu ? » : réponse normale, sans chercher dans les cours."""
+        t0 = time.time()
+        yield event(type="sources", sources=[])
+        try:
+            for piece in gen.stream_llm(gen.chat_messages(body.question), model=model, max_tokens=400):
+                yield event(type="token", text=piece)
+        except Exception as err:
+            yield event(type="error", message=friendly_error(err, body.mode), detail=f"{type(err).__name__}: {err}")
+            return
+        yield event(type="done", cited=[], refused=False, smalltalk=True, seconds=round(time.time() - t0))
 
     def stream():
         t0 = time.time()
@@ -351,7 +369,106 @@ def ask(body: AskIn):
         refused = gen.NO_ANSWER.lower()[:30] in text.lower()
         yield event(type="done", cited=cited, refused=refused, seconds=round(time.time() - t0))
 
-    return StreamingResponse(stream(), media_type="application/x-ndjson")
+    chosen = chat() if gen.is_small_talk(body.question) else stream()
+    return StreamingResponse(chosen, media_type="application/x-ndjson")
+
+
+# ---------- révision : fiches, QCM, devoirs ----------
+
+class StudyIn(BaseModel):
+    file: str
+    start: int | None = None
+    end: int | None = None
+    mode: str = "private"
+    model: str | None = None
+    kind: str = "qcm"           # qcm ou devoir
+    count: int = 10
+    difficulty: str = "moyen"
+
+
+def pick_model(mode: str, model: str | None) -> str:
+    return model or (gen.CLAUDE_MODELS[0] if mode == "online" else gen.MODEL)
+
+
+def study_job(job, mode: str, work):
+    """Enveloppe commune : message d'erreur compréhensible si le modèle ne répond pas."""
+    try:
+        return work()
+    except ValueError:
+        raise
+    except Exception as err:
+        raise RuntimeError(friendly_error(err, mode)) from err
+
+
+def check_course(body: StudyIn):
+    if not (COURS_DIR / Path(body.file).name).exists():
+        raise HTTPException(404, "Ce cours n'existe plus.")
+    if body.start and body.end and body.start > body.end:
+        raise HTTPException(400, "La première page doit être avant la dernière.")
+
+
+@app.post("/api/study/sheet")
+def new_sheet(body: StudyIn):
+    check_course(body)
+    model = pick_model(body.mode, body.model)
+
+    def run(job):
+        def on_part(i, total, partial):
+            job["progress"] = (i - 1 + (partial is not None)) / total
+            job["message"] = f"Partie {i} sur {total}"
+            if partial is not None:
+                job["partial"] = partial
+        sheet = study_job(job, body.mode, lambda: study.make_sheet(
+            body.file, body.start, body.end, model=model, on_part=on_part))
+        return {"markdown": sheet, "file": body.file, "name": corpus.pretty_name(body.file)}
+
+    return {"job": start_job("sheet", run, single=False)}
+
+
+@app.post("/api/study/exam")
+def new_exam(body: StudyIn):
+    check_course(body)
+    if body.difficulty not in study.DIFFICULTIES:
+        raise HTTPException(400, "Niveau inconnu.")
+    model = pick_model(body.mode, body.model)
+    homework = body.kind == "devoir"
+    count = max(1, min(body.count, 6 if homework else 30))
+    make = study.make_homework if homework else study.make_qcm
+
+    def run(job):
+        def on_progress(done, total):
+            job["progress"] = done / total
+            job["message"] = f"Partie {min(done + 1, total)} sur {total}"
+        questions = study_job(job, body.mode, lambda: make(
+            body.file, count, body.difficulty, body.start, body.end, model=model, on_progress=on_progress))
+        return {"kind": body.kind, "questions": questions, "file": body.file,
+                "name": corpus.pretty_name(body.file)}
+
+    return {"job": start_job("exam", run, single=False)}
+
+
+class GradeIn(BaseModel):
+    file: str
+    questions: list[dict]
+    answers: list[str]
+    mode: str = "private"
+    model: str | None = None
+
+
+@app.post("/api/study/grade")
+def grade(body: GradeIn):
+    if len(body.questions) != len(body.answers):
+        raise HTTPException(400, "Il manque des réponses.")
+    model = pick_model(body.mode, body.model)
+
+    def run(job):
+        def on_progress(done, total):
+            job["progress"] = done / total
+            job["message"] = f"Question {min(done + 1, total)} sur {total}"
+        return study_job(job, body.mode, lambda: study.grade_homework(
+            body.file, body.questions, body.answers, model=model, on_progress=on_progress))
+
+    return {"job": start_job("grade", run, single=False)}
 
 
 # ---------- interface ----------

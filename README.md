@@ -108,6 +108,14 @@ Une application à télécharger, pensée pour quelqu'un qui ne connaît rien à
 - **mode privé** : l'application guide l'installation du logiciel gratuit [Ollama](https://ollama.com/download), le démarre si besoin, puis installe l'assistant (version complète 4,7 Go ou légère 1,9 Go) d'un clic ;
 - **mode en ligne** : chacun colle sa propre clé Anthropic dans les réglages (elle reste sur son ordinateur).
 
+L'application a trois onglets :
+
+- **Questions** : réponses tirées des cours, avec la page de chaque information. Les messages simples (« salut », « merci », « qui es-tu ? ») reçoivent une réponse normale, sans recherche dans les cours.
+- **Fiches** : fiche de révision d'un cours entier ou de quelques pages (notions, formules, pièges à éviter), où chaque point renvoie à sa page. Les fiches sont gardées dans l'application, et peuvent être copiées, imprimées ou enregistrées en PDF.
+- **Entraînement** : examen blanc au choix, **QCM** (correction et explication de chaque réponse) ou **devoir rédigé** (questions ouvertes avec barème, copie corrigée et notée sur 20, avec ce qui manquait et le corrigé). Trois niveaux : facile, moyen, difficile.
+
+Fiches et examens sont créés à partir du texte des pages choisies, jamais de la mémoire du modèle (`src/study.py`). Le cours est découpé en blocs de quelques pages pour tenir dans la fenêtre de contexte d'un petit modèle local ; en mode privé, compter environ une minute par bloc.
+
 Les cours, l'index et la clé de chaque utilisateur sont rangés dans `%APPDATA%\AssistantRevision`, pas dans le dossier de l'application. Un cours retiré part dans une corbeille et peut être remis avec « Annuler ».
 
 L'application n'est pas signée : Windows peut afficher « Windows a protégé votre ordinateur » ; il faut cliquer sur « Informations complémentaires » puis « Exécuter quand même ».
@@ -156,12 +164,14 @@ Les résultats sont ajoutés à `eval/results.csv` (recherche) et `eval/results_
 src/
   ingestion.py    extraction des PDF, nettoyage, découpage en chunks
   retrieval.py    embeddings, index ChromaDB, recherche
-  generation.py   prompt, appel au LLM (Ollama ou Claude), extraction des citations
+  generation.py   prompt, appel au LLM (Ollama ou Claude), extraction des citations, conversation simple
+  study.py        fiches de révision, QCM, devoirs et correction notée
   corpus.py       import, suppression (corbeille) et réindexation des cours
   paths.py        emplacement des données (projet ou dossier de l'utilisateur)
 appli/
-  server.py       serveur local (FastAPI) : cours, questions en direct, pages en image, modes
+  server.py       serveur local (FastAPI) : cours, questions en direct, fiches, examens, pages en image, modes
   static/         interface (HTML, CSS, JavaScript, sans dépendance externe)
+    fonts/        polices libres (OFL) incluses : Atkinson Hyperlegible Next et Caveat
   launcher.py     démarre le serveur et ouvre la fenêtre de l'application
 packaging/
   build.py        construit l'application Windows (PyInstaller) et l'archive à partager
@@ -180,4 +190,6 @@ rebuild_index.py  reconstruit l'index
 2. Mesurer Claude sur le jeu d'évaluation (`eval_generation.py --llm claude-opus-5-5`) pour comparer avec les modèles locaux.
 3. Ajouter un reranker (cross-encoder, par exemple `bge-reranker-v2-m3`) : la recherche hybride BM25 a été testée sans gain (v5).
 4. Étendre le corpus et ajouter des questions écrites par des étudiants.
-5. Signer l'application Windows et fournir un installateur ; construire une version Mac.
+5. Mesurer la qualité des fiches et des examens (questions fidèles au cours, notes cohérentes avec celles d'un enseignant).
+6. Ajouter des cartes mémoire avec répétition espacée, à partir des fiches.
+7. Signer l'application Windows et fournir un installateur ; construire une version Mac.

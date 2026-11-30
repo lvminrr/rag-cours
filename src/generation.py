@@ -17,6 +17,11 @@ CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 # d'extraits fournis et garde des réponses rapides ; "medium" ou "high" pour comparer.
 CLAUDE_EFFORT = "low"
 NO_ANSWER = "Je ne trouve pas cette information dans les cours."
+# Fenêtre de contexte d'Ollama : la valeur par défaut (environ 2 000 mots) est trop courte
+# pour rédiger une fiche ou un examen à partir de plusieurs pages de cours.
+OLLAMA_OPTIONS = {"temperature": 0.1, "num_ctx": 8192}
+OLLAMA_KEEP_ALIVE = "30m"   # garde le modèle chargé pendant une séance de révision (sinon rechargé toutes les 5 min)
+OLLAMA_TIMEOUT = 300        # secondes sans rien recevoir avant d'abandonner (Ollama figé)
 
 SYSTEM_PROMPT = f"""Tu es un assistant de révision. Tu réponds à la question \
 en t'appuyant uniquement sur les extraits de cours numérotés fournis.
@@ -59,6 +64,39 @@ def build_user_message(question: str, hits: list[dict]) -> str:
     )
 
 
+# ---------- conversation normale (salutations, questions sur l'assistant) ----------
+
+SMALL_TALK = re.compile(
+    r"^\W*(salut|bonjour|bonsoir|coucou|hello|hey|hi|yo|re|cc|slt|bjr|"
+    r"merci( beaucoup| bien)?|thanks|thank you|super|parfait|top|cool|ok(ay)?|d'accord|"
+    r"au revoir|bonne (nuit|journée|soirée)|à plus|a plus|bye|"
+    r"(comment )?(ça|ca) va|tu vas bien|how are you|"
+    r"(qui|que|quoi) (es|êtes)[- ](tu|vous)|tu es qui|t'es qui|c'est quoi (ton nom|cette app(li(cation)?)?)|"
+    r"(qu'est-ce que|que) (tu peux|peux-tu|sais-tu) faire|tu sers à quoi|à quoi (tu sers|sers-tu)|"
+    r"comment (ça marche|tu fonctionnes|t'utiliser|utiliser l'app(li(cation)?)?)|aide|help|who are you|what can you do"
+    r")(\s+(toi|à toi|a toi|l'assistant|assistant|beaucoup))?\W*$",
+    re.IGNORECASE,
+)
+
+CHAT_PROMPT = """Tu es l'Assistant de révision, une application qui aide les élèves et les étudiants à réviser à partir de leurs propres cours (PDF).
+Ce que tu sais faire :
+- répondre aux questions sur les cours ajoutés, en citant la page d'où vient chaque information ;
+- créer des fiches de révision (onglet « Fiches ») ;
+- créer des entraînements : QCM corrigés ou devoirs notés sur 20 (onglet « Entraînement »).
+Tu ne réponds jamais aux questions de cours avec tes propres connaissances : uniquement avec les cours ajoutés.
+Le message de l'élève est une salutation, un remerciement ou une question sur toi.
+Réponds naturellement, chaleureusement et brièvement (1 à 3 phrases), dans la langue du message, en tutoyant. Si c'est utile, propose une chose concrète à faire."""
+
+
+def is_small_talk(text: str) -> bool:
+    """Vrai pour « salut », « merci », « qui es-tu ? »… : pas besoin de chercher dans les cours."""
+    return bool(SMALL_TALK.match(text.strip()))
+
+
+def chat_messages(text: str) -> list[dict]:
+    return [{"role": "system", "content": CHAT_PROMPT}, {"role": "user", "content": text}]
+
+
 def build_messages(question: str, hits: list[dict]) -> list[dict]:
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -88,7 +126,7 @@ def get_claude_client():
     return _claude_client
 
 
-def _claude_stream(messages: list[dict], model: str):
+def _claude_stream(messages: list[dict], model: str, max_tokens: int = 4000):
     """Ouvre un flux de réponse Claude. Le prompt système passe dans `system`,
     pas dans la liste des messages. Pas de `temperature` : les modèles Claude
     récents la refusent. En cas de refus de sécurité, l'API relance la même
@@ -96,7 +134,7 @@ def _claude_stream(messages: list[dict], model: str):
     system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     return get_claude_client().beta.messages.stream(
         model=model,
-        max_tokens=4000,
+        max_tokens=max_tokens,
         system=system,
         messages=[m for m in messages if m["role"] != "system"],
         output_config={"effort": CLAUDE_EFFORT},
@@ -107,25 +145,38 @@ def _claude_stream(messages: list[dict], model: str):
 
 # ---------- appel du LLM ----------
 
-def call_llm(messages: list[dict], model: str | None = None) -> str:
+def call_llm(messages: list[dict], model: str | None = None, max_tokens: int = 4000) -> str:
     """Appelle le LLM (Ollama en local ou Claude par API) et renvoie la réponse complète."""
-    return "".join(stream_llm(messages, model))
+    return "".join(stream_llm(messages, model, max_tokens))
 
 
-def stream_llm(messages: list[dict], model: str | None = None):
+def stream_llm(messages: list[dict], model: str | None = None, max_tokens: int = 4000):
     """Renvoie la réponse morceau par morceau, quel que soit le fournisseur."""
     model = model or MODEL
     if is_claude(model):
-        with _claude_stream(messages, model) as stream:
+        with _claude_stream(messages, model, max_tokens) as stream:
             yield from stream.text_stream
             final = stream.get_final_message()
         if final.stop_reason == "refusal":
             yield NO_ANSWER
         return
-    for part in ollama.chat(
-        model=model, messages=messages, stream=True, options={"temperature": 0.1}
+    for part in _ollama_client().chat(
+        model=model, messages=messages, stream=True,
+        options={**OLLAMA_OPTIONS, "num_predict": max_tokens},
+        keep_alive=OLLAMA_KEEP_ALIVE,
     ):
         yield part["message"]["content"]
+
+
+_ollama = None
+
+
+def _ollama_client():
+    """Client Ollama avec délai maximal : si Ollama se fige, on l'annonce au lieu d'attendre sans fin."""
+    global _ollama
+    if _ollama is None:
+        _ollama = ollama.Client(timeout=OLLAMA_TIMEOUT)
+    return _ollama
 
 
 def extract_cited(text: str, hits: list[dict]) -> list[dict]:

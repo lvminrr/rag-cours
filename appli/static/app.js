@@ -28,6 +28,11 @@ const ICONS = {
   grid: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  sheet: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  printer: '<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
+  sparkle: '<path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17v4"/><path d="M17 19h4"/>',
 };
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
@@ -61,6 +66,12 @@ const S = {
   installing: null,                    // job d'installation du mode privé
   confirmDelete: null,
   sideOpen: false,
+  view: ["ask", "sheets", "train"].includes(pref("view")) ? pref("view") : "ask",
+  // choix communs aux fiches et à l'entraînement
+  form: { file: pref("studyFile"), start: null, end: null, kind: "qcm", count: 10, difficulty: "moyen" },
+  sheet: { job: null, result: null, error: null },
+  exam: { job: null, data: null, answers: [], submitted: false, grade: null, gradeJob: null, error: null },
+  studyKey: "",
 };
 
 const ONLINE_LABELS = {
@@ -69,8 +80,8 @@ const ONLINE_LABELS = {
   "claude-haiku-5-5": ["Le plus rapide", "Le moins cher"],
 };
 const PRIVATE_LABELS = {
-  "qwen2.5:7b": ["Version complète", "Plus fiable · 4,7 Go · pour la plupart des ordinateurs"],
-  "qwen2.5:3b": ["Version légère", "Plus rapide · 1,9 Go · pour les ordinateurs modestes"],
+  "qwen2.5:7b": ["Version complète", "Plus fiable, 4,7 Go, pour la plupart des ordinateurs"],
+  "qwen2.5:3b": ["Version légère", "Plus rapide, 1,9 Go, pour les ordinateurs modestes"],
 };
 
 function privateModel() {
@@ -138,13 +149,18 @@ async function refresh({ quiet = false } = {}) {
   renderSidebar();
   renderTopbar();
   renderBanners();
-  if (!S.busy) renderThread();
+  // Fiches et entraînement : on ne redessine que si quelque chose d'utile a changé
+  // (pour ne pas faire perdre la saisie en cours).
+  const key = JSON.stringify([S.status.courses.map((c) => c.file + c.pages), modeReady(), !!S.indexing, S.mode]);
+  if (S.view === "ask") { if (!S.busy) renderMain(); }
+  else if (key !== S.studyKey) renderMain();
+  S.studyKey = key;
   renderComposer();
 }
 
 async function loadExamples() {
   try { S.examples = (await api("/api/examples")).topics; } catch (e) { S.examples = []; }
-  if (!S.messages.length) renderThread();
+  if (S.view === "ask" && !S.messages.length) renderMain();
 }
 
 // ---------- barre latérale ----------
@@ -165,7 +181,7 @@ function renderSidebar() {
             src="/api/page?source=${encodeURIComponent(c.file)}&page=1&size=thumb" onerror="this.remove()"></span>
           <span class="course-text">
             <span class="course-name">${esc(c.name)}</span>
-            <span class="course-meta">${plural(c.pages, "page", "pages")} · Aperçu</span>
+            <span class="course-meta">${plural(c.pages, "page", "pages")}</span>
           </span>
         </button>
         <button class="icon-btn" data-act="ask-del" data-file="${esc(c.file)}" aria-label="Retirer ${esc(c.name)}" title="Retirer ce cours">${icon("trash")}</button>
@@ -189,7 +205,7 @@ function renderSidebar() {
       <div class="brand-mark">${icon("book")}</div>
       <div><div class="brand-name">Assistant de révision</div><div class="brand-sub">Réponses tirées de tes cours</div></div>
     </div>
-    <div class="side-title" style="padding: 10px 22px 8px">Mes cours <span class="count-pill">${st.courses.length}</span></div>
+    <div class="side-title">Mes cours <span class="count-pill">${st.courses.length}</span></div>
     <div class="courses">
       ${courses || `<div class="empty-courses">Aucun cours pour l'instant.</div>`}
       <button class="add-course" data-act="pick">${icon("plus")} Ajouter des cours</button>
@@ -207,23 +223,39 @@ function renderSidebar() {
   $("#app").classList.toggle("side-open", S.sideOpen);
 }
 
+const VIEWS = [["ask", "chat", "Questions"], ["sheets", "sheet", "Fiches"], ["train", "target", "Entraînement"]];
+
 function renderTopbar() {
   const st = S.status;
-  const first = S.messages.find((m) => m.role === "user");
-  const title = first ? first.text : "Nouvelle conversation";
-  const modeName = S.mode === "online" ? "Mode en ligne" : "Mode privé";
+  const hasCourses = st.courses.length > 0;
+  const tabs = VIEWS.map(([v, ic, label]) => {
+    const running = (v === "sheets" && S.sheet.job) || (v === "train" && (S.exam.job || S.exam.gradeJob));
+    return `<button role="tab" data-act="view" data-view="${v}" aria-selected="${S.view === v}">
+      ${icon(ic)}<span>${label}</span>${running ? `<i class="tab-dot" title="En cours"></i>` : ""}</button>`;
+  }).join("");
   $("#topbar").innerHTML = `
-    <div style="display:flex;align-items:center;gap:10px;min-width:0">
+    <div class="topbar-left">
       <button class="icon-btn menu-btn" data-act="toggle-side" aria-label="Afficher mes cours">${icon("menu")}</button>
-      <div style="min-width:0">
-        <div class="topbar-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(title)}</div>
-        <div class="topbar-sub">${plural(st.courses.length, "cours", "cours")} · ${modeName}</div>
-      </div>
+      ${hasCourses ? `<nav class="tabs" role="tablist" aria-label="Que veux-tu faire ?">${tabs}</nav>`
+                   : `<div class="topbar-title">Assistant de révision</div>`}
     </div>
     <div class="row" style="flex-wrap:nowrap">
-      ${S.messages.length ? `<button class="btn btn-ghost btn-sm" data-act="new-chat" ${S.busy ? "disabled" : ""}>${icon("edit")} Nouvelle conversation</button>` : ""}
+      ${S.view === "ask" && S.messages.length ? `<button class="btn btn-ghost btn-sm" data-act="new-chat" ${S.busy ? "disabled" : ""}>${icon("edit")}<span class="hide-narrow">Nouvelle conversation</span></button>` : ""}
       <button class="icon-btn" data-act="settings" aria-label="Réglages" title="Réglages">${icon("settings")}</button>
     </div>`;
+}
+
+function setView(v) {
+  S.view = v; pref("view", v);
+  renderTopbar(); renderMain(); renderComposer();
+  $("#scroll").scrollTop = 0;
+}
+
+function renderMain() {
+  if (!S.status.courses.length && !S.indexing) { $("#column").innerHTML = renderHome(); return; }
+  if (S.view === "sheets") renderSheets();
+  else if (S.view === "train") renderTrain();
+  else renderThread();
 }
 
 // ---------- bandeaux (ce qui manque pour pouvoir poser une question) ----------
@@ -299,16 +331,31 @@ function renderThread() {
   for (const m of S.messages) thread.appendChild(m.role === "user" ? userNode(m) : assistantNode(m));
 }
 
+// La note écrite au stylo rouge, entourée à la main (la correction est le seul endroit où le rouge apparaît).
+const RING = "M70 9 C 108 6, 126 24, 121 44 C 116 66, 80 78, 48 74 C 18 70, 6 52, 12 34 C 18 16, 44 7, 78 11";
+function gradeMark(value, of = 20) {
+  return `<div class="grade" role="img" aria-label="Note : ${esc(String(value))} sur ${of}">
+      <svg viewBox="0 0 132 84" aria-hidden="true"><path class="ring" d="${RING}"/></svg>
+      <span aria-hidden="true">${esc(String(value))}<small>/${of}</small></span></div>`;
+}
+
 function renderHome() {
   return `
     <div class="hero">
-      <div class="brand-mark hero-mark">${icon("book")}</div>
-      <h1>Révise avec un assistant<br>qui connaît tes cours</h1>
-      <p>Ajoute tes cours en PDF, pose tes questions avec tes mots, et vérifie chaque réponse sur la page d'où elle vient.</p>
+      <div>
+        <h1>Révise tes cours, puis <span class="nowrap">fais-toi</span> corriger.</h1>
+        <p>Ajoute tes PDF : pose tes questions, crée des fiches de révision et entraîne-toi avec des QCM ou des devoirs notés sur 20.
+        Chaque réponse renvoie à la page du cours d'où elle vient.</p>
+      </div>
+      <div class="specimen" aria-hidden="true">
+        <div class="spec-grade">${gradeMark("16")}</div>
+        <p>La régression prédit une <mark>valeur continue</mark>, la classification une catégorie.</p>
+        <p class="spec-note">Bien vu ! Revois la p. 5.</p>
+      </div>
     </div>
     <div class="steps">
       <div class="step"><div class="step-n">1</div><h3>Ajoute tes cours</h3><p>Des PDF de cours ou de diapositives.</p></div>
-      <div class="step"><div class="step-n">2</div><h3>Pose ta question</h3><p>En français ou en anglais, comme à un camarade.</p></div>
+      <div class="step"><div class="step-n">2</div><h3>Révise</h3><p>Questions, fiches de révision et examens blancs.</p></div>
       <div class="step"><div class="step-n">3</div><h3>Vérifie la source</h3><p>Chaque réponse indique la page utilisée.</p></div>
     </div>
     <div class="dropzone" data-act="pick" role="button" tabindex="0">
@@ -323,8 +370,7 @@ function renderWelcome() {
   const ready = modeReady();
   const ex = S.examples.map((t) => `
     <button class="example" data-act="example" data-q="${esc("Explique-moi : " + t)}" ${ready ? "" : "disabled"}>
-      <span class="ex-icon">${icon("bulb")}</span>
-      <span><span class="ex-label">Essaie par exemple</span><br><span class="ex-text">Explique-moi : ${esc(t)}</span></span>
+      <span class="ex-icon">${icon("bulb")}</span><span class="ex-text">Explique-moi : ${esc(t)}</span>
     </button>`).join("");
   return `
     <div class="welcome">
@@ -332,7 +378,17 @@ function renderWelcome() {
       <p>Pose-moi une question sur tes cours. Je réponds <strong>uniquement</strong> à partir de tes documents,
       et chaque information renvoie à sa page, avec des repères comme <span class="cite">1</span>.
       Si la réponse n'est pas dans tes cours, je te le dis.</p>
-      ${ex ? `<div class="examples">${ex}</div>` : ""}
+      <div class="tools">
+        <button class="tool" data-act="view" data-view="sheets">
+          <span class="tool-icon">${icon("sheet")}</span>
+          <span><strong>Créer une fiche de révision</strong><span>L'essentiel d'un cours, avec la page de chaque point</span></span>
+        </button>
+        <button class="tool" data-act="view" data-view="train">
+          <span class="tool-icon">${icon("target")}</span>
+          <span><strong>M'entraîner</strong><span>QCM ou devoir rédigé, corrigé et noté sur 20</span></span>
+        </button>
+      </div>
+      ${ex ? `<p class="examples-title">Ou pose une question, par exemple :</p><div class="examples">${ex}</div>` : ""}
     </div>`;
 }
 
@@ -352,18 +408,43 @@ function assistantNode(m) {
   return el;
 }
 
-// Mise en forme sûre du texte de la réponse : paragraphes, listes, gras, et repères [1] cliquables.
-function md(text) {
-  const inline = (s) => esc(s)
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/\[(\d+)\]/g, '<button class="cite" data-act="cite" data-n="$1" title="Voir la page">$1</button>');
-  const blocks = text.trim().split(/\n\s*\n/);
-  return blocks.map((b) => {
-    const lines = b.split("\n");
-    if (lines.every((l) => /^\s*[-*•]\s+/.test(l))) return `<ul>${lines.map((l) => `<li>${inline(l.replace(/^\s*[-*•]\s+/, ""))}</li>`).join("")}</ul>`;
-    if (lines.every((l) => /^\s*\d+[.)]\s+/.test(l))) return `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\s*\d+[.)]\s+/, ""))}</li>`).join("")}</ol>`;
-    return `<p>${lines.map(inline).join("<br>")}</p>`;
-  }).join("");
+// Mise en forme sûre (tout est échappé) : titres, paragraphes, listes, gras,
+// repères [1] cliquables (réponses) ou renvois « (p. 12) » cliquables (fiches).
+function md(text, { source = null, cites = true } = {}) {
+  const inline = (s) => {
+    let h = esc(s)
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+    if (cites) h = h.replace(/\[(\d+)\]/g, '<button class="cite" data-act="cite" data-n="$1" title="Voir la page">$1</button>');
+    if (source) {
+      h = h.replace(/\(p\.\s?(\d+)(?:\s?[–-]\s?(\d+))?\)/g, (_, a, b) =>
+        `<button class="pref" data-act="page" data-file="${esc(source)}" data-p="${a}" title="Voir la page ${a} du cours">p.&nbsp;${a}${b ? "–" + b : ""}</button>`);
+    }
+    return h;
+  };
+  const out = [];
+  let para = [], list = null;
+  const flushPara = () => { if (para.length) out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; };
+  const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join("")}</${list.tag}>`); list = null; };
+  const item = (tag, value) => { flushPara(); if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; } list.items.push(value); };
+  for (const raw of String(text || "").replace(/\r/g, "").split("\n")) {
+    const line = raw.trimEnd();
+    let m;
+    if (!line.trim() || /^\s*([-*_])\1{2,}\s*$/.test(line)) { flushPara(); flushList(); continue; }
+    if ((m = line.match(/^\s*(#{1,4})\s+(.*)$/))) {
+      flushPara(); flushList();
+      const level = Math.max(2, m[1].length);          // # et ## → h2, ### → h3, #### → h4
+      out.push(`<h${level}>${inline(m[2].replace(/\*\*/g, ""))}</h${level}>`);
+      continue;
+    }
+    if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) { item("ul", m[1]); continue; }
+    if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { item("ol", m[1]); continue; }
+    if (list && /^\s{2,}/.test(raw)) { list.items[list.items.length - 1] += " " + line.trim(); continue; }
+    flushList();
+    para.push(line);
+  }
+  flushPara(); flushList();
+  return out.join("");
 }
 
 function fillAssistant(m) {
@@ -379,7 +460,9 @@ function fillAssistant(m) {
       ${m.detail ? `<details><summary>Détails techniques</summary><code>${esc(m.detail)}</code></details>` : ""}</div></div>`;
   }
   if (!m.streaming && !m.error && m.text) {
-    if (m.refused) {
+    if (m.smalltalk) {
+      // simple conversation : pas de sources à montrer
+    } else if (m.refused) {
       html += `<div class="note info">${icon("bulb")}<div>Je n'ai rien trouvé à ce sujet dans tes cours. Tu peux :
         <ul><li>reformuler la question avec les mots du cours ;</li><li>vérifier que le cours qui en parle a bien été ajouté.</li></ul></div></div>`;
     } else {
@@ -397,7 +480,7 @@ function fillAssistant(m) {
     }
     html += `<div class="msg-actions">
       <button class="icon-btn" data-act="copy" title="Copier la réponse" aria-label="Copier la réponse">${icon("copy")}</button>
-      <span>${m.seconds} s · ${m.mode === "online" ? "mode en ligne" : "mode privé"}</span></div>`;
+      <span>${m.seconds} s en ${m.mode === "online" ? "mode en ligne" : "mode privé"}</span></div>`;
   }
   body.innerHTML = html;
 }
@@ -415,7 +498,7 @@ function sourceCard(s) {
 function renderComposer() {
   const st = S.status;
   const wrap = $("#composer-wrap");
-  wrap.hidden = !st.courses.length;
+  wrap.hidden = !st.courses.length || S.view !== "ask";
   const ta = $("#question");
   const ready = modeReady() && st.indexed && !S.indexing;
   ta.disabled = !ready;
@@ -445,7 +528,7 @@ async function ask(question) {
   if (!question || S.busy || !modeReady()) return;
   S.busy = true;
   const user = { role: "user", text: question };
-  const bot = { role: "assistant", text: "", status: "Je cherche les passages utiles dans tes cours…", streaming: true,
+  const bot = { role: "assistant", text: "", status: "Un instant…", streaming: true,
     sources: [], cited: [], mode: S.mode, question };
   if (!S.messages.length) $("#thread").innerHTML = "";
   S.messages.push(user, bot);
@@ -476,7 +559,7 @@ async function ask(question) {
         else if (ev.type === "sources") bot.sources = ev.sources;
         else if (ev.type === "token") bot.text += ev.text;
         else if (ev.type === "error") { bot.error = ev.message; bot.detail = ev.detail; bot.streaming = false; }
-        else if (ev.type === "done") Object.assign(bot, { cited: ev.cited, refused: ev.refused, seconds: ev.seconds, streaming: false });
+        else if (ev.type === "done") Object.assign(bot, { cited: ev.cited, refused: ev.refused, smalltalk: !!ev.smalltalk, seconds: ev.seconds, streaming: false });
       }
       const stick = nearBottom();
       if (performance.now() - lastPaint > 50 || !bot.streaming) { fillAssistant(bot); lastPaint = performance.now(); }
@@ -573,6 +656,339 @@ async function installPrivate(model) {
   else toast("L'installation n'a pas abouti. Vérifie ta connexion à Internet et réessaie.");
 }
 
+// ---------- révision : outils communs ----------
+const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v)) || lo));
+const fmtSec = (s) => (s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")}`);
+const fmtNum = (x) => String(x).replace(".", ",");
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const fmtDate = (t) => new Date(t).toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
+const currentModel = () => (S.mode === "online" ? onlineModel() : privateModel());
+
+function currentCourse() {
+  const courses = S.status.courses;
+  let c = courses.find((x) => x.file === S.form.file);
+  if (!c) { c = courses[0]; S.form.file = c.file; S.form.start = S.form.end = null; }
+  return c;
+}
+
+function pageRange() {
+  const c = currentCourse();
+  let a = clampInt(S.form.start ?? 1, 1, c.pages), b = clampInt(S.form.end ?? c.pages, 1, c.pages);
+  if (a > b) [a, b] = [b, a];
+  const full = a === 1 && b === c.pages;
+  return { start: a, end: b, full, label: full ? "tout le cours" : a === b ? `page ${a}` : `pages ${a} à ${b}` };
+}
+
+function coursePicker(disabled) {
+  const c = currentCourse(), r = pageRange(), dis = disabled ? "disabled" : "";
+  return `<div class="form-grid">
+      <label class="fld fld-wide"><span>Cours</span>
+        <select class="input" data-f="file" ${dis}>${S.status.courses.map((x) =>
+          `<option value="${esc(x.file)}" ${x.file === c.file ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+      <label class="fld"><span>De la page</span><input class="input" type="number" min="1" max="${c.pages}" data-f="start" value="${r.start}" ${dis}></label>
+      <label class="fld"><span>À la page</span><input class="input" type="number" min="1" max="${c.pages}" data-f="end" value="${r.end}" ${dis}></label>
+    </div>`;
+}
+
+function seg(key, options, disabled) {
+  return `<div class="segmented" role="group" style="grid-template-columns:repeat(${options.length},1fr)">${options.map(([v, l]) =>
+    `<button type="button" data-act="set" data-k="${key}" data-v="${v}" aria-pressed="${String(S.form[key]) === String(v)}" ${disabled ? "disabled" : ""}>${l}</button>`).join("")}</div>`;
+}
+
+function studyBlocker() {
+  if (S.indexing) return "Un instant, je lis tes cours…";
+  if (!modeReady()) return "Termine d'abord le réglage indiqué en haut de la page.";
+  return "";
+}
+
+const slowHint = () => (S.mode === "private"
+  ? `<div class="hint">${icon("lock")}<span>Mode privé : compte environ une minute par tranche de quelques pages. Pour aller plus vite, choisis moins de pages ou passe en mode en ligne.</span></div>`
+  : "");
+
+function jobProgress(j, label) {
+  const p = j.progress;
+  const elapsed = Math.round((Date.now() - j.t0) / 1000);
+  return `<div class="gen-progress">
+      <div class="gen-progress-top"><strong><span class="spinner"></span>${esc(label)}</strong>
+        <span>${j.message ? esc(j.message) + ", " : ""}${fmtSec(elapsed)}</span></div>
+      <div class="progress ${p == null ? "indeterminate" : ""}"><div style="width:${p == null ? 35 : Math.max(4, Math.round(p * 100))}%"></div></div>
+    </div>`;
+}
+
+const errorNote = (msg) => `<div class="note error">${icon("alert")}<div><strong>${esc(msg)}</strong></div></div>`;
+const pageBtn = (file, p) => `<button class="pref" data-act="page" data-file="${esc(file)}" data-p="${p}" title="Voir la page ${p} du cours">${icon("book")} Page ${p}</button>`;
+
+async function follow(jobId, onTick) {
+  while (true) {
+    const job = await api(`/api/jobs/${jobId}`).catch(() => ({ state: "error", message: "L'application ne répond plus. Relance-la puis réessaie." }));
+    onTick(job);
+    if (job.state !== "running") return job;
+    await sleep(800);
+  }
+}
+
+function studyHead(ic, title, text, actions = "") {
+  return `<div class="study-head"><div class="study-icon">${icon(ic)}</div>
+    <div style="flex:1;min-width:0"><h2>${title}</h2><p>${text}</p></div>${actions}</div>`;
+}
+
+// ---------- fiches de révision ----------
+function savedSheets() { try { return JSON.parse(pref("sheets") || "[]"); } catch (e) { return []; } }
+function storeSheets(list) { pref("sheets", JSON.stringify(list.slice(0, 30))); }
+
+function renderSheets() {
+  const sh = S.sheet;
+  const col = $("#column");
+  if (sh.result) { col.innerHTML = `<div id="banners"></div>${sheetDoc(sh.result)}`; renderBanners(); return; }
+  const busy = !!sh.job, block = studyBlocker(), saved = savedSheets();
+  col.innerHTML = `<div id="banners"></div>
+    ${studyHead("sheet", "Fiches de révision", "Je résume l'essentiel d'un cours (notions, formules, pièges à éviter) en indiquant la page de chaque point.")}
+    <div class="card">
+      ${coursePicker(busy)}
+      ${slowHint()}
+      <div class="card-actions">
+        <button class="btn btn-primary" data-act="make-sheet" ${busy || block ? "disabled" : ""}>${icon("sparkle")} Créer la fiche</button>
+        ${block && !busy ? `<span class="muted">${esc(block)}</span>` : ""}
+      </div>
+      ${busy ? jobProgress(sh.job, "Je rédige ta fiche…") : ""}
+      ${sh.error ? errorNote(sh.error) : ""}
+    </div>
+    ${busy && sh.job.partial ? `<div class="preview-label">Aperçu, au fur et à mesure</div><article class="sheet-doc preview"><div class="sheet-body">${md(sh.job.partial, { source: sh.job.file, cites: false })}</div></article>` : ""}
+    ${saved.length ? `<div class="saved-title">Mes fiches <span class="count-pill">${saved.length}</span></div>
+      <div class="saved">${saved.map((s) => `
+        <div class="saved-item">
+          <button class="saved-open" data-act="sheet-open" data-id="${esc(s.id)}">
+            <span class="tool-icon">${icon("sheet")}</span>
+            <span class="saved-text"><strong>${esc(s.name)}</strong><span>${esc(cap(s.range))}, le ${fmtDate(s.date)}</span></span>
+          </button>
+          <button class="icon-btn" data-act="sheet-del" data-id="${esc(s.id)}" aria-label="Supprimer cette fiche" title="Supprimer cette fiche">${icon("trash")}</button>
+        </div>`).join("")}</div>` : ""}`;
+  renderBanners();
+}
+
+function sheetDoc(r) {
+  return `
+    <div class="sheet-toolbar">
+      <button class="btn btn-ghost btn-sm" data-act="sheet-back">${icon("left")} Mes fiches</button>
+      <div class="row">
+        <button class="btn btn-ghost btn-sm" data-act="sheet-copy">${icon("copy")}<span class="hide-narrow">Copier</span></button>
+        <button class="btn btn-primary btn-sm" data-act="print">${icon("printer")} Imprimer ou PDF</button>
+      </div>
+    </div>
+    <article class="sheet-doc">
+      <header class="sheet-title">
+        <h1>${esc(r.name)}</h1>
+        <div class="sheet-meta">Fiche de révision, ${esc(r.range)}, le ${fmtDate(r.date)}</div>
+      </header>
+      <div class="sheet-body">${md(r.markdown, { source: r.file, cites: false })}</div>
+      <footer class="sheet-foot">Fiche créée à partir de ton cours. Clique sur un renvoi « p. 12 » pour voir la page d'origine.</footer>
+    </article>`;
+}
+
+async function makeSheet() {
+  const c = currentCourse(), r = pageRange();
+  let res;
+  try {
+    res = await post("/api/study/sheet", { file: c.file, start: r.full ? null : r.start, end: r.full ? null : r.end,
+      mode: S.mode, model: currentModel() });
+  } catch (e) { return toast(e.message); }
+  S.sheet.error = null;
+  S.sheet.job = { t0: Date.now(), progress: 0, message: "", partial: "", file: c.file };
+  renderTopbar(); renderSheets();
+  const job = await follow(res.job, (j) => {
+    Object.assign(S.sheet.job, { progress: j.progress, message: j.message, partial: j.partial || S.sheet.job.partial });
+    if (S.view === "sheets" && !S.sheet.result) renderSheets();
+  });
+  S.sheet.job = null;
+  renderTopbar();
+  if (job.state === "done") {
+    const item = { id: Date.now().toString(36), file: c.file, name: c.name, range: r.label, markdown: job.result.markdown, date: Date.now() };
+    storeSheets([item, ...savedSheets()]);
+    const open = () => { S.sheet.result = item; setView("sheets"); };
+    if (S.view === "sheets" && !S.sheet.result) { open(); toast(`${icon("check")} Ta fiche est prête.`, { html: true }); }
+    else toast("Ta fiche de révision est prête.", { action: "Voir", onAction: open, duration: 10000 });
+  } else {
+    S.sheet.error = job.message || "La création de la fiche n'a pas abouti. Réessaie.";
+    if (S.view === "sheets") renderSheets(); else toast(S.sheet.error);
+  }
+}
+
+// ---------- entraînement : QCM et devoirs ----------
+function renderTrain() {
+  const ex = S.exam;
+  let html = `<div id="banners"></div>`;
+  if (!ex.data) html += trainSetup();
+  else html += ex.data.kind === "devoir" ? homeworkView() : qcmView();
+  $("#column").innerHTML = html;
+  renderBanners();
+}
+
+function trainSetup() {
+  const ex = S.exam, f = S.form, busy = !!ex.job, block = studyBlocker();
+  const homework = f.kind === "devoir";
+  const counts = homework ? [2, 3, 4, 5] : [5, 10, 15, 20];
+  if (!counts.includes(f.count)) f.count = homework ? 3 : 10;
+  return `
+    ${studyHead("target", "Entraînement", "Un examen blanc créé à partir de ton cours, puis corrigé, avec la page où revoir chaque réponse.")}
+    <div class="card">
+      ${coursePicker(busy)}
+      <div class="form-grid">
+        <div class="fld fld-wide"><span>Type d'examen</span>${seg("kind", [["qcm", "QCM"], ["devoir", "Devoir rédigé"]], busy)}</div>
+      </div>
+      <div class="form-grid two">
+        <div class="fld"><span>Nombre de questions</span>${seg("count", counts.map((n) => [n, n]), busy)}</div>
+        <div class="fld"><span>Niveau</span>${seg("difficulty", [["facile", "Facile"], ["moyen", "Moyen"], ["difficile", "Difficile"]], busy)}</div>
+      </div>
+      <p class="card-text">${homework
+        ? "Questions ouvertes avec barème : tu rédiges tes réponses, puis je corrige ta copie et je la note sur 20."
+        : "Quatre propositions par question, une seule bonne réponse. Correction et explications à la fin."}</p>
+      ${slowHint()}
+      <div class="card-actions">
+        <button class="btn btn-primary" data-act="make-exam" ${busy || block ? "disabled" : ""}>${icon("sparkle")} Créer l'examen</button>
+        ${block && !busy ? `<span class="muted">${esc(block)}</span>` : ""}
+      </div>
+      ${busy ? jobProgress(ex.job, "Je prépare tes questions…") : ""}
+      ${ex.error ? errorNote(ex.error) : ""}
+    </div>`;
+}
+
+// En-tête d'examen ; une fois corrigé, la note entourée au stylo rouge et la remarque du correcteur.
+function examHead(d, subtitle, result = null) {
+  const kind = d.kind === "devoir" ? "edit" : "target";
+  const newBtn = `<button class="btn btn-ghost btn-sm" data-act="exam-new">${icon("plus")} Nouvel examen</button>`;
+  return `<div class="exam-head">
+      <div class="study-icon">${icon(kind)}</div>
+      <div class="exam-title">
+        <h2>${esc(d.name)}</h2>
+        <p>${subtitle}</p>
+        ${result ? `
+          <p class="remark">${result.remark}</p>
+          <div class="score-line"><span>${result.line}</span>
+            <button class="btn btn-ghost btn-sm" data-act="exam-again">${icon("refresh")} ${result.again}</button>${newBtn}</div>`
+        : `<div class="row">${newBtn}</div>`}
+      </div>
+      ${result ? gradeMark(fmtNum(result.grade)) : ""}
+    </div>`;
+}
+
+function remark(ratio) {
+  return ratio >= 0.8 ? "Excellent travail !"
+    : ratio >= 0.6 ? "Bien, quelques points à revoir."
+    : ratio >= 0.4 ? "Des bases, à consolider."
+    : "À retravailler : relis les pages indiquées.";
+}
+const on20 = (part, whole) => Math.round(part / whole * 40) / 2;
+
+function qcmView() {
+  const ex = S.exam, d = ex.data, done = ex.submitted, n = d.questions.length;
+  const answered = ex.answers.filter((a) => a != null).length;
+  const score = d.questions.filter((q, i) => ex.answers[i] === q.answer).length;
+  const result = done && { grade: on20(score, n), remark: remark(score / n), again: "Refaire ce QCM",
+    line: `${plural(score, "bonne réponse", "bonnes réponses")} sur ${n}.` };
+  let html = examHead(d, `QCM de ${plural(n, "question", "questions")}, niveau ${esc(d.difficulty || "moyen")}, ${esc(d.range)}`, result);
+  html += d.questions.map((q, i) => {
+    const a = ex.answers[i];
+    return `<section class="q">
+        <div class="q-head"><span class="q-n">${i + 1}</span><div class="q-text">${esc(q.question)}</div></div>
+        <div class="q-choices">${q.choices.map((c, j) => {
+          const cls = done ? (j === q.answer ? "right" : j === a ? "wrong" : "") : "";
+          const mark = done && j === q.answer ? icon("check") : done && j === a ? icon("x") : "";
+          return `<button class="q-choice ${cls}" data-act="qcm-pick" data-q="${i}" data-c="${j}" aria-pressed="${a === j}" ${done ? "disabled" : ""}>
+              <span class="q-letter">${"ABCD"[j]}</span><span class="q-label">${esc(c)}</span>${mark}</button>`;
+        }).join("")}</div>
+        ${done ? `<div class="q-expl">${a == null ? "<strong>Pas de réponse.</strong> " : ""}${esc(q.explanation)} ${pageBtn(d.file, q.page)}</div>` : ""}
+      </section>`;
+  }).join("");
+  if (!done) {
+    html += `<div class="submit-bar"><span id="answered">${answered}/${n} réponses</span>
+      <button class="btn btn-primary btn-lg" data-act="qcm-submit">${icon("check")} Valider mes réponses</button></div>`;
+  }
+  return html;
+}
+
+function homeworkView() {
+  const ex = S.exam, d = ex.data, g = ex.grade, grading = !!ex.gradeJob, n = d.questions.length;
+  const total = d.questions.reduce((s, q) => s + q.points, 0);
+  const answered = d.questions.filter((_, i) => (ex.answers[i] || "").trim()).length;
+  const result = g && { grade: g.on20, remark: remark(g.total / g.max), again: "Refaire ce devoir",
+    line: `${fmtNum(g.total)} points sur ${g.max}.` };
+  let html = examHead(d, `Devoir de ${plural(n, "question", "questions")} sur ${total} points, ${esc(d.range)}`, result);
+  html += d.questions.map((q, i) => {
+    const r = g && g.items[i];
+    return `<section class="q">
+        <div class="q-head"><span class="q-n">${i + 1}</span><div class="q-text">${esc(q.question)}</div>
+          ${r ? "" : `<span class="pts">${plural(q.points, "point", "points")}</span>`}</div>
+        <div class="copy ${r ? "graded" : ""}">
+          <div>
+            <label class="sr-only" for="ans-${i}">Ta réponse à la question ${i + 1}</label>
+            <textarea class="answer-box" id="ans-${i}" data-ans="${i}" rows="5" placeholder="Rédige ta réponse ici…" ${g || grading ? "readonly" : ""}>${esc(ex.answers[i] || "")}</textarea>
+            ${r && r.missing.length ? `<div class="missing"><strong>Ce qu'il manquait :</strong><ul>${r.missing.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></div>` : ""}
+            ${r ? `<details class="corrige"><summary>Voir le corrigé</summary><p>${esc(q.expected)}</p>${pageBtn(d.file, q.page)}</details>` : ""}
+          </div>
+          ${r ? `<aside class="margin-note"><span class="hand-score">${fmtNum(r.score)}/${r.max}</span>${esc(r.feedback)}</aside>` : ""}
+        </div>
+      </section>`;
+  }).join("");
+  if (!g) {
+    html += grading ? jobProgress(ex.gradeJob, "Je corrige ta copie…")
+      : `<div class="submit-bar"><span id="answered">${answered}/${n} réponses rédigées</span>
+          <button class="btn btn-primary btn-lg" data-act="hw-submit" ${modeReady() ? "" : "disabled"}>${icon("check")} Rendre ma copie</button></div>`;
+  }
+  if (ex.error) html += errorNote(ex.error);
+  return html;
+}
+
+async function makeExam() {
+  const c = currentCourse(), r = pageRange(), f = S.form;
+  let res;
+  try {
+    res = await post("/api/study/exam", { file: c.file, start: r.full ? null : r.start, end: r.full ? null : r.end,
+      kind: f.kind, count: f.count, difficulty: f.difficulty, mode: S.mode, model: currentModel() });
+  } catch (e) { return toast(e.message); }
+  S.exam.error = null;
+  S.exam.job = { t0: Date.now(), progress: 0, message: "" };
+  renderTopbar(); renderTrain();
+  const job = await follow(res.job, (j) => {
+    Object.assign(S.exam.job, { progress: j.progress, message: j.message });
+    if (S.view === "train" && !S.exam.data) renderTrain();
+  });
+  S.exam.job = null;
+  renderTopbar();
+  if (job.state === "done") {
+    const data = { ...job.result, range: r.label, difficulty: f.difficulty };
+    const open = () => { Object.assign(S.exam, { data, answers: [], submitted: false, grade: null, gradeJob: null, error: null }); setView("train"); };
+    if (S.view === "train" && !S.exam.data) open();
+    else toast("Ton examen est prêt.", { action: "Commencer", onAction: open, duration: 10000 });
+  } else {
+    S.exam.error = job.message || "La création de l'examen n'a pas abouti. Réessaie.";
+    if (S.view === "train") renderTrain(); else toast(S.exam.error);
+  }
+}
+
+async function gradeHomework() {
+  const ex = S.exam, d = ex.data;
+  let res;
+  try {
+    res = await post("/api/study/grade", { file: d.file, questions: d.questions,
+      answers: d.questions.map((_, i) => ex.answers[i] || ""), mode: S.mode, model: currentModel() });
+  } catch (e) { return toast(e.message); }
+  ex.error = null;
+  ex.gradeJob = { t0: Date.now(), progress: 0, message: "" };
+  renderTopbar(); renderTrain();
+  const job = await follow(res.job, (j) => {
+    if (S.exam.data !== d) return;
+    Object.assign(ex.gradeJob, { progress: j.progress, message: j.message });
+    if (S.view === "train") renderTrain();
+  });
+  if (S.exam.data !== d) return;  // l'élève est passé à un autre examen entre-temps
+  ex.gradeJob = null;
+  if (job.state === "done") ex.grade = job.result;
+  else ex.error = job.message || "La correction n'a pas abouti. Réessaie.";
+  renderTopbar();
+  if (S.view === "train") { renderTrain(); if (ex.grade) $("#scroll").scrollTop = 0; }
+  else if (ex.grade) toast("Ta copie est corrigée.", { action: "Voir ma note", onAction: () => setView("train"), duration: 10000 });
+}
+
 // ---------- visionneuse de page ----------
 // Visionneuse : toutes les pages d'un cours en miniatures, ou une page en grand.
 // openViewer({source, name, page, n}) ouvre une page précise (source citée) ;
@@ -586,7 +1002,7 @@ function openViewer(src) {
   const course = S.status.courses.find((c) => c.file === src.source);
   const max = course ? course.pages : src.page || 1;
   const url = (p, size) => `/api/page?source=${encodeURIComponent(src.source)}&page=${p}${size ? `&size=${size}` : ""}`;
-  let page = src.page;          // null : vue d'ensemble du cours
+  let page = src.page === null ? null : Math.min(Math.max(1, src.page), max);  // null : vue d'ensemble du cours
   let gridScroll = 0;
 
   const draw = () => {
@@ -599,7 +1015,7 @@ function openViewer(src) {
           ${grid ? `<div class="viewer-doc">${icon("book")}</div>`
                  : `<button class="btn btn-ghost btn-sm" data-v="grid" title="Voir toutes les pages">${icon("grid")} Toutes les pages</button>`}
           <div class="viewer-title"><strong>${esc(src.name)}</strong>
-            <span>${grid ? plural(max, "page", "pages") + " · clique sur une page pour l'agrandir" : `Page ${page} sur ${max}`}</span></div>
+            <span>${grid ? plural(max, "page", "pages") + ". Clique sur une page pour l'agrandir." : `Page ${page} sur ${max}`}</span></div>
           ${grid ? "" : `
           <div class="viewer-nav">
             ${page === src.page && src.n ? `<span class="cite" title="Source ${src.n} de la réponse">${src.n}</span>` : ""}
@@ -692,7 +1108,7 @@ function openSettings() {
             <h3>${icon("book")} Passages lus avant de répondre</h3>
             <p>Plus de passages donne des réponses plus complètes, mais un peu plus lentes.</p>
             <input class="range" type="range" min="2" max="6" step="1" id="k-input" value="${S.k}">
-            <div class="range-labels"><span>2 · rapide</span><span id="k-value">${S.k}</span><span>6 · complet</span></div>
+            <div class="range-labels"><span>2, rapide</span><span id="k-value">${S.k}</span><span>6, complet</span></div>
           </section>
           <section class="field">
             <h3>Apparence</h3>
@@ -757,8 +1173,8 @@ document.addEventListener("click", async (e) => {
     case "confirm-del": removeCourse(t.dataset.file); break;
     case "mode":
       S.mode = t.dataset.mode; pref("mode", S.mode);
-      renderSidebar(); renderTopbar(); renderBanners(); renderComposer();
-      if (!S.messages.length) renderThread();
+      renderSidebar(); renderTopbar(); renderComposer();
+      if (S.view !== "ask" || !S.messages.length) renderMain(); else renderBanners();
       break;
     case "settings": openSettings(); break;
     case "close-modal": if (e.target === t || t.classList.contains("icon-btn")) { closeLayer(); refresh(); } break;
@@ -773,7 +1189,70 @@ document.addEventListener("click", async (e) => {
       await api("/api/online/key", { method: "DELETE" });
       await refresh(); openSettings(); toast("Ta clé a été retirée de cet ordinateur.");
       break;
-    case "new-chat": S.messages = []; renderTopbar(); renderThread(); renderComposer(); $("#question").focus(); break;
+    case "new-chat": S.messages = []; renderTopbar(); renderMain(); renderComposer(); $("#question").focus(); break;
+    case "view": S.sideOpen = false; $("#app").classList.remove("side-open"); setView(t.dataset.view); break;
+    case "set": {
+      const k = t.dataset.k;
+      S.form[k] = k === "count" ? Number(t.dataset.v) : t.dataset.v;
+      renderMain();
+      break;
+    }
+    case "page": {
+      const c = S.status.courses.find((x) => x.file === t.dataset.file);
+      if (!c) { toast("Ce cours a été retiré : sa page n'est plus disponible."); break; }
+      openViewer({ source: c.file, name: c.name, page: Number(t.dataset.p) });
+      break;
+    }
+    case "make-sheet": makeSheet(); break;
+    case "sheet-open": {
+      const s = savedSheets().find((x) => x.id === t.dataset.id);
+      if (s) { S.sheet.result = s; renderSheets(); $("#scroll").scrollTop = 0; }
+      break;
+    }
+    case "sheet-del": {
+      const list = savedSheets();
+      const i = list.findIndex((x) => x.id === t.dataset.id);
+      if (i < 0) break;
+      const [removed] = list.splice(i, 1);
+      storeSheets(list); renderSheets();
+      toast("Fiche supprimée.", { action: "Annuler", duration: 8000, onAction: () => {
+        const now = savedSheets(); now.splice(Math.min(i, now.length), 0, removed); storeSheets(now);
+        if (S.view === "sheets" && !S.sheet.result) renderSheets();
+      } });
+      break;
+    }
+    case "sheet-back": S.sheet.result = null; renderSheets(); $("#scroll").scrollTop = 0; break;
+    case "sheet-copy":
+      try { await navigator.clipboard.writeText(S.sheet.result.markdown); toast("Fiche copiée."); }
+      catch (ex) { toast("La copie n'a pas fonctionné."); }
+      break;
+    case "print": window.print(); break;
+    case "make-exam": makeExam(); break;
+    case "qcm-pick": {
+      if (S.exam.submitted) break;
+      S.exam.answers[Number(t.dataset.q)] = Number(t.dataset.c);
+      t.parentElement.querySelectorAll(".q-choice").forEach((b) => b.setAttribute("aria-pressed", b === t));
+      const n = S.exam.data.questions.length;
+      $("#answered").textContent = `${S.exam.answers.filter((a) => a != null).length}/${n} réponses`;
+      break;
+    }
+    case "qcm-submit": S.exam.submitted = true; renderTrain(); $("#scroll").scrollTop = 0; break;
+    case "hw-submit": gradeHomework(); break;
+    case "exam-again":
+      Object.assign(S.exam, { answers: [], submitted: false, grade: null, error: null });
+      if (S.exam.data.kind === "qcm") S.exam.data.questions.forEach(shuffleChoices);
+      renderTrain(); $("#scroll").scrollTop = 0;
+      break;
+    case "exam-new": {
+      const previous = { ...S.exam };
+      const started = previous.answers.some((a) => a != null && a !== "") && !previous.submitted && !previous.grade;
+      Object.assign(S.exam, { data: null, answers: [], submitted: false, grade: null, gradeJob: null, error: null });
+      renderTopbar(); renderTrain(); $("#scroll").scrollTop = 0;
+      if (started) toast("Examen en cours abandonné.", { action: "Annuler", duration: 8000, onAction: () => {
+        if (!S.exam.data) { Object.assign(S.exam, previous); setView("train"); }
+      } });
+      break;
+    }
     case "example": ask(t.dataset.q); break;
     case "reindex": try { const r = await post("/api/reindex"); watchIndexing(r.job, "Tes cours sont à jour."); } catch (ex) { toast(ex.message); } break;
     case "recheck": await refresh(); if (S.status.private.state === "not_installed") toast("Je ne trouve pas encore Ollama. Une fois installé, il faut parfois le lancer une première fois."); break;
@@ -810,6 +1289,37 @@ document.addEventListener("keydown", (e) => {
 });
 
 $("#file-input").addEventListener("change", (e) => { uploadFiles(e.target.files); e.target.value = ""; });
+
+// Pour « Refaire ce QCM » : mêmes questions, propositions dans un autre ordre.
+function shuffleChoices(q) {
+  const order = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
+  const right = q.choices[q.answer];
+  q.choices = order.map((j) => q.choices[j]);
+  q.answer = q.choices.indexOf(right);
+}
+
+// Saisies des fiches et de l'entraînement : gardées dans l'état, pour survivre aux mises à jour de l'écran.
+document.addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.matches("[data-ans]")) {
+    S.exam.answers[Number(t.dataset.ans)] = t.value;
+    const d = S.exam.data, el = $("#answered");
+    if (d && el) el.textContent = `${d.questions.filter((_, i) => (S.exam.answers[i] || "").trim()).length}/${d.questions.length} réponses rédigées`;
+  } else if (t.matches("[data-f=start], [data-f=end]")) {
+    S.form[t.dataset.f] = t.value === "" ? null : Number(t.value);
+  }
+});
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.matches("[data-f=file]")) {
+    S.form.file = t.value; S.form.start = S.form.end = null; pref("studyFile", t.value);
+    renderMain();
+  } else if (t.matches("[data-f=start], [data-f=end]")) {
+    const r = pageRange();   // remet les numéros dans l'ordre et dans les limites du cours
+    S.form.start = r.start; S.form.end = r.end;
+    renderMain();
+  }
+});
 
 const ta = $("#question");
 ta.addEventListener("input", autosize);
