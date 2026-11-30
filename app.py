@@ -76,32 +76,40 @@ def render_item(item: dict, show_images: bool):
 # ---------- barre latérale ----------
 
 st.sidebar.header("Réglages")
-local_models = installed_models() or []
-api_models = gen.CLAUDE_MODELS if gen.claude_available() else []
-models = local_models + api_models
-if not models:
-    st.error(
-        "Aucun modèle disponible : lance Ollama (`ollama serve`) ou ajoute "
-        "`ANTHROPIC_API_KEY=...` dans un fichier `.env`, puis recharge la page."
-    )
-    st.stop()
-default_index = models.index(gen.MODEL) if gen.MODEL in models else 0
-model = st.sidebar.selectbox(
-    "Modèle de réponse", models, index=default_index,
-    format_func=lambda m: f"{m} (API Claude)" if gen.is_claude(m) else f"{m} (Ollama, local)",
-)
-if not api_models:
-    st.sidebar.caption("Pour utiliser Claude, ajoute `ANTHROPIC_API_KEY=...` dans le fichier `.env`.")
-elif gen.is_claude(model):
-    st.sidebar.caption("Avec Claude, les extraits de cours sont envoyés à l'API Anthropic (payant).")
+local_models = installed_models()  # None si Ollama ne répond pas
+has_key = gen.claude_available()
+
+PROVIDERS = ["Ollama (local)", "Claude (API)"]
+# Par défaut : Ollama s'il tourne, sinon Claude si une clé est configurée.
+default_provider = 1 if local_models is None and has_key else 0
+provider = st.sidebar.radio("Fournisseur du modèle", PROVIDERS, index=default_provider)
+
+model, unavailable = None, None
+if provider == PROVIDERS[0]:
+    if local_models is None:
+        unavailable = ("Ollama ne répond pas. Lance l'application Ollama (ou `ollama serve`), "
+                       "puis recharge la page, ou choisis Claude.")
+    else:
+        index = local_models.index(gen.MODEL) if gen.MODEL in local_models else 0
+        model = st.sidebar.selectbox("Modèle Ollama", local_models, index=index)
+        st.sidebar.caption("Tout reste sur ta machine. Le 7B est plus fiable mais plus lent "
+                           "(20 à 40 s par réponse sur CPU) ; le 3B refuse parfois à tort.")
+else:
+    if not has_key:
+        unavailable = ("Pas de clé API Anthropic. Ajoute la ligne `ANTHROPIC_API_KEY=sk-ant-...` "
+                       "dans un fichier `.env` à la racine du projet, puis relance l'application, "
+                       "ou choisis Ollama.")
+    else:
+        model = st.sidebar.selectbox("Modèle Claude", gen.CLAUDE_MODELS, index=0)
+        st.sidebar.caption("Rapide et fiable, mais payant : la question et les extraits de cours "
+                           "sont envoyés à l'API Anthropic.")
+if unavailable:
+    st.sidebar.warning(unavailable)
 k = st.sidebar.slider("Nombre de slides données au modèle", 2, 6, 4)
 show_images = st.sidebar.checkbox("Afficher les slides sources en image", value=True)
 if st.sidebar.button("Vider la conversation"):
     st.session_state.history = []
-st.sidebar.caption(
-    f"Embeddings : {MODEL_KEY} (recherche {SEARCH_MODE}). En local, le 7B est plus fiable mais plus lent "
-    "(20 à 40 s par réponse sur CPU) ; le 3B est plus rapide mais refuse parfois à tort."
-)
+st.sidebar.caption(f"Embeddings : {MODEL_KEY} (recherche {SEARCH_MODE}).")
 
 # ---------- page principale ----------
 
@@ -122,8 +130,12 @@ if "history" not in st.session_state:
 for item in st.session_state.history:
     render_item(item, show_images)
 
-question = st.chat_input("Ta question sur les cours...")
-if question:
+if unavailable:
+    st.info(unavailable)
+
+# La zone de saisie reste visible mais désactivée tant qu'aucun modèle n'est utilisable.
+question = st.chat_input("Ta question sur les cours...", disabled=model is None)
+if question and model:
     with st.chat_message("user"):
         st.write(question)
 

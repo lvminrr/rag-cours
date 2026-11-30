@@ -124,7 +124,7 @@ Sans GPU, les modèles locaux sont lents. L'application peut aussi utiliser Clau
    ```
    ANTHROPIC_API_KEY=sk-ant-...
    ```
-3. Choisir un modèle `claude-...` dans la barre latérale de l'application, ou `python main.py --llm claude-opus-5-5`.
+3. Dans la barre latérale de l'application, choisir le fournisseur **Claude (API)** au lieu de **Ollama (local)**, puis le modèle. En ligne de commande : `python main.py --llm claude-opus-5-5`.
 
 Les modèles proposés sont `claude-opus-5-5` (le plus fiable), `claude-sonnet-5-5` et `claude-haiku-5-5` (le plus rapide et le moins cher). L'effort de réflexion est réglé sur `low` (`CLAUDE_EFFORT` dans `src/generation.py`), suffisant pour des réponses courtes à partir d'extraits. En cas de refus de sécurité, l'API relance la requête sur un modèle de secours (`fallbacks="default"`).
 
@@ -136,7 +136,7 @@ Les modèles proposés sont `claude-opus-5-5` (le plus fiable), `claude-sonnet-5
 streamlit run app.py
 ```
 
-L'interface permet de choisir le modèle Ollama et le nombre de slides données au modèle, affiche la réponse en direct, puis la correspondance entre les numéros cités ([1], [2]...) et les slides sources, avec l'image de chaque slide. L'application suppose que l'index est déjà construit et que les PDF sont dans `data/cours/` pour afficher les images.
+L'interface permet de choisir le fournisseur (Ollama en local ou Claude par API), le modèle et le nombre de slides données au modèle, affiche la réponse en direct, puis la correspondance entre les numéros cités ([1], [2]...) et les slides sources, avec l'image de chaque slide. L'application suppose que l'index est déjà construit et que les PDF sont dans `data/cours/` pour afficher les images.
 
 ### Évaluation
 
