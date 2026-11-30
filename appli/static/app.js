@@ -32,6 +32,8 @@ const ICONS = {
   sheet: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/>',
   target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   printer: '<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
+  cards: '<rect x="2" y="7" width="15" height="13" rx="2"/><path d="M7 4h13a2 2 0 0 1 2 2v11"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   sparkle: '<path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17v4"/><path d="M17 19h4"/>',
 };
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -39,7 +41,43 @@ const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${
 // ---------- petits outils ----------
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
+// Mémoire de l'application (réglages, fiches, résultats, erreurs à revoir) : enregistrée par le serveur
+// dans le dossier de l'utilisateur, à côté des cours. Le navigateur ne peut pas la garder : le port change
+// à chaque lancement, et chaque port compte pour lui comme un site différent.
+const STORE = {};
+const storeTimers = {};
+const pref = (k, v) => {
+  if (v === undefined) return k in STORE ? STORE[k] : null;
+  STORE[k] = v;
+  if (k === "theme") { try { localStorage.setItem(k, v); } catch (e) { /* thème appliqué avant le chargement */ } }
+  clearTimeout(storeTimers[k]);
+  storeTimers[k] = setTimeout(() => writeStore(k), 300);
+};
+function writeStore(k) {
+  delete storeTimers[k];
+  fetch(`/api/store/${k}`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ value: STORE[k] === "" ? null : STORE[k] }) }).catch(() => {});
+}
+window.addEventListener("pagehide", () => Object.keys(storeTimers).forEach((k) => { clearTimeout(storeTimers[k]); writeStore(k); }));
+
+const STORE_KEYS = ["mode", "k", "privateModel", "onlineModel", "view", "studyFile", "theme", "sheets", "examHistory", "reviewItems", "currentExam", "cards"];
+async function loadStore() {
+  try { Object.assign(STORE, await api("/api/store")); } catch (e) { return; }
+  // Anciennes données gardées par le navigateur : on les reprend une fois.
+  for (const k of STORE_KEYS) {
+    let old = null;
+    try { old = localStorage.getItem(k); } catch (e) { /* stockage indisponible */ }
+    if (old != null && !(k in STORE)) pref(k, old);
+  }
+  Object.assign(S, {
+    mode: pref("mode") || S.mode, k: Number(pref("k")) || S.k,
+    privateModel: pref("privateModel"), onlineModel: pref("onlineModel"),
+    view: VIEW_NAMES.includes(pref("view")) ? pref("view") : S.view,
+  });
+  S.form.file = pref("studyFile");
+  const theme = pref("theme");
+  if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
 
@@ -66,7 +104,9 @@ const S = {
   installing: null,                    // job d'installation du mode privé
   confirmDelete: null,
   sideOpen: false,
-  view: ["ask", "sheets", "train"].includes(pref("view")) ? pref("view") : "ask",
+  view: "ask",
+  cardSession: null,                   // séance de cartes mémoire en cours
+  cardsJob: null,                      // création de cartes en cours
   // choix communs aux fiches et à l'entraînement
   form: { file: pref("studyFile"), start: null, end: null, kind: "qcm", count: 10, difficulty: "moyen" },
   sheet: { job: null, result: null, error: null },
@@ -100,6 +140,11 @@ function modeReady() {
 }
 
 // ---------- démarrage ----------
+// Signe de vie : l'application se ferme quand plus aucune fenêtre n'en envoie.
+fetch("/api/ping").catch(() => {});
+setInterval(() => fetch("/api/ping").catch(() => {}), 5000);
+window.addEventListener("pagehide", () => { try { navigator.sendBeacon("/api/bye"); } catch (e) { /* rien à faire */ } });
+
 async function init() {
   renderSplash("Ouverture…", "Je prépare ton assistant de révision.", null);
   let jobId;
@@ -112,12 +157,14 @@ async function init() {
     if (job.state === "error") return renderSplashError();
     if (job.progress !== null) {
       renderSplash("Préparation de ton assistant",
-        "Première ouverture : je télécharge l'outil qui lit tes cours. Cela n'arrive qu'une seule fois. Garde cette fenêtre ouverte.",
+        "Première ouverture : je télécharge l'outil qui lit tes cours (2,3 Go). Compte 5 à 20 minutes selon ta connexion ; cela n'arrive qu'une seule fois. Garde cette fenêtre ouverte.",
         job.progress, job.message);
     }
     await sleep(700);
   }
   $("#layer").innerHTML = "";
+  await loadStore();
+  restoreExam();
   await refresh();
   loadExamples();
   setInterval(() => { if (!modeReady() || S.status?.stale) refresh({ quiet: true }); }, 5000);
@@ -223,13 +270,14 @@ function renderSidebar() {
   $("#app").classList.toggle("side-open", S.sideOpen);
 }
 
-const VIEWS = [["ask", "chat", "Questions"], ["sheets", "sheet", "Fiches"], ["train", "target", "Entraînement"]];
+const VIEWS = [["ask", "chat", "Questions"], ["sheets", "sheet", "Fiches"], ["cards", "cards", "Cartes"], ["train", "target", "Entraînement"]];
+const VIEW_NAMES = VIEWS.map((v) => v[0]);
 
 function renderTopbar() {
   const st = S.status;
   const hasCourses = st.courses.length > 0;
   const tabs = VIEWS.map(([v, ic, label]) => {
-    const running = (v === "sheets" && S.sheet.job) || (v === "train" && (S.exam.job || S.exam.gradeJob));
+    const running = (v === "sheets" && (S.sheet.job || S.cardsJob)) || (v === "train" && (S.exam.job || S.exam.gradeJob));
     return `<button role="tab" data-act="view" data-view="${v}" aria-selected="${S.view === v}">
       ${icon(ic)}<span>${label}</span>${running ? `<i class="tab-dot" title="En cours"></i>` : ""}</button>`;
   }).join("");
@@ -254,6 +302,7 @@ function setView(v) {
 function renderMain() {
   if (!S.status.courses.length && !S.indexing) { $("#column").innerHTML = renderHome(); return; }
   if (S.view === "sheets") renderSheets();
+  else if (S.view === "cards") renderCards();
   else if (S.view === "train") renderTrain();
   else renderThread();
 }
@@ -673,6 +722,7 @@ function currentCourse() {
 
 function pageRange() {
   const c = currentCourse();
+  // Par défaut tout le cours ; la durée estimée prévient quand c'est long (cours très denses).
   let a = clampInt(S.form.start ?? 1, 1, c.pages), b = clampInt(S.form.end ?? c.pages, 1, c.pages);
   if (a > b) [a, b] = [b, a];
   const full = a === 1 && b === c.pages;
@@ -687,7 +737,8 @@ function coursePicker(disabled) {
           `<option value="${esc(x.file)}" ${x.file === c.file ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
       <label class="fld"><span>De la page</span><input class="input" type="number" min="1" max="${c.pages}" data-f="start" value="${r.start}" ${dis}></label>
       <label class="fld"><span>À la page</span><input class="input" type="number" min="1" max="${c.pages}" data-f="end" value="${r.end}" ${dis}></label>
-    </div>`;
+    </div>
+    ${r.full ? "" : `<button type="button" class="linkish" data-act="full-course" ${dis}>Prendre tout le cours (${plural(c.pages, "page", "pages")})</button>`}`;
 }
 
 function seg(key, options, disabled) {
@@ -701,9 +752,38 @@ function studyBlocker() {
   return "";
 }
 
-const slowHint = () => (S.mode === "private"
-  ? `<div class="hint">${icon("lock")}<span>Mode privé : compte environ une minute par tranche de quelques pages. Pour aller plus vite, choisis moins de pages ou passe en mode en ligne.</span></div>`
-  : "");
+// Durée estimée avant de lancer : nombre d'appels au modèle (blocs de pages) × durée mesurée d'un appel.
+// Mesuré avec qwen2.5:7b sur un PC portable : ~55 s par bloc pour une fiche, ~2 min pour un bloc de QCM.
+const SECONDS_PER_CALL = { private: { sheet: 55, exam: 120 }, online: { sheet: 12, exam: 15 } };
+const estimate = { key: "", blocks: null };
+
+function estimateBox() {
+  return `<div class="hint" id="estimate">${icon("clock")}<span>${estimateText()}</span></div>`;
+}
+function estimateText() {
+  if (estimate.blocks == null || estimate.key !== estimateKey()) return "Calcul de la durée…";
+  const sheet = S.view === "sheets";
+  const calls = sheet ? estimate.blocks : Math.min(estimate.blocks, S.form.count);
+  const per = SECONDS_PER_CALL[S.mode === "online" ? "online" : "private"][sheet ? "sheet" : "exam"];
+  const total = calls * per;
+  const when = total < 60 ? "moins d'une minute" : `environ ${Math.round(total / 60)} min`;
+  let text = `Durée estimée : <strong>${when}</strong>${S.mode === "private" ? " en mode privé" : ""}.`;
+  if (!sheet && calls > 1) text += ` Les premières questions arrivent après ${per < 60 ? "quelques secondes" : `environ ${Math.round(per / 60)} min`} : tu peux commencer sans attendre la fin.`;
+  if (S.mode === "private" && total > 240) text += " Pour aller plus vite : moins de pages, ou le mode en ligne.";
+  return text;
+}
+function estimateKey() { const c = currentCourse(), r = pageRange(); return `${c.file}|${r.start}|${r.end}`; }
+async function updateEstimate() {
+  const key = estimateKey();
+  const paint = () => { const el = $("#estimate span"); if (el) el.innerHTML = estimateText(); };
+  if (estimate.key === key && estimate.blocks != null) return paint();
+  estimate.key = key; estimate.blocks = null; paint();
+  const [file, start, end] = key.split("|");
+  try {
+    const r = await api(`/api/study/estimate?file=${encodeURIComponent(file)}&start=${start}&end=${end}`);
+    if (estimate.key === key) { estimate.blocks = r.blocks; paint(); }
+  } catch (e) { /* estimation indisponible : on n'affiche rien de faux */ }
+}
 
 function jobProgress(j, label) {
   const p = j.progress;
@@ -745,7 +825,7 @@ function renderSheets() {
     ${studyHead("sheet", "Fiches de révision", "Je résume l'essentiel d'un cours (notions, formules, pièges à éviter) en indiquant la page de chaque point.")}
     <div class="card">
       ${coursePicker(busy)}
-      ${slowHint()}
+      ${estimateBox()}
       <div class="card-actions">
         <button class="btn btn-primary" data-act="make-sheet" ${busy || block ? "disabled" : ""}>${icon("sparkle")} Créer la fiche</button>
         ${block && !busy ? `<span class="muted">${esc(block)}</span>` : ""}
@@ -764,6 +844,7 @@ function renderSheets() {
           <button class="icon-btn" data-act="sheet-del" data-id="${esc(s.id)}" aria-label="Supprimer cette fiche" title="Supprimer cette fiche">${icon("trash")}</button>
         </div>`).join("")}</div>` : ""}`;
   renderBanners();
+  updateEstimate();
 }
 
 function sheetDoc(r) {
@@ -771,6 +852,7 @@ function sheetDoc(r) {
     <div class="sheet-toolbar">
       <button class="btn btn-ghost btn-sm" data-act="sheet-back">${icon("left")} Mes fiches</button>
       <div class="row">
+        ${cardsButton(r)}
         <button class="btn btn-ghost btn-sm" data-act="sheet-copy">${icon("copy")}<span class="hide-narrow">Copier</span></button>
         <button class="btn btn-primary btn-sm" data-act="print">${icon("printer")} Imprimer ou PDF</button>
       </div>
@@ -783,6 +865,15 @@ function sheetDoc(r) {
       <div class="sheet-body">${md(r.markdown, { source: r.file, cites: false })}</div>
       <footer class="sheet-foot">Fiche créée à partir de ton cours. Clique sur un renvoi « p. 12 » pour voir la page d'origine.</footer>
     </article>`;
+}
+
+function cardsButton(r) {
+  if (S.cardsJob && S.cardsJob.sheet === r.id) {
+    return `<button class="btn btn-soft btn-sm" disabled><span class="spinner"></span> Cartes en préparation${S.cardsJob.message ? ` (${esc(S.cardsJob.message.toLowerCase())})` : ""}</button>`;
+  }
+  const n = allCards().filter((c) => c.deck === r.id).length;
+  if (n) return `<button class="btn btn-soft btn-sm" data-act="cards-deck" data-deck="${esc(r.id)}">${icon("cards")} Réviser ces cartes (${n})</button>`;
+  return `<button class="btn btn-soft btn-sm" data-act="make-cards" ${modeReady() && !S.cardsJob ? "" : "disabled"}>${icon("cards")} Créer des cartes mémoire</button>`;
 }
 
 async function makeSheet() {
@@ -813,7 +904,218 @@ async function makeSheet() {
   }
 }
 
+// ---------- cartes mémoire ----------
+// Créées à partir d'une fiche. Révision espacée : une carte sue revient de plus en plus tard
+// (1, 3, 7 puis 21 jours) ; une carte pas encore sue revient dans la séance, puis le lendemain.
+const CARD_DAYS = [0, 0, 1, 3, 7, 21];
+function allCards() { return loadJSON("cards", []); }
+function storeCards(list) { saveJSON("cards", list); }
+const dueCards = (list = allCards()) => list.filter((c) => c.due <= Date.now());
+
+function decks() {
+  const map = new Map();
+  for (const c of allCards()) {
+    if (!map.has(c.deck)) map.set(c.deck, { id: c.deck, name: c.deckName, range: c.deckRange, file: c.file, cards: [] });
+    map.get(c.deck).cards.push(c);
+  }
+  return [...map.values()];
+}
+
+async function makeCards(sheet) {
+  let res;
+  try { res = await post("/api/study/cards", { markdown: sheet.markdown, mode: S.mode, model: currentModel() }); }
+  catch (e) { return toast(e.message); }
+  S.cardsJob = { sheet: sheet.id, t0: Date.now(), progress: 0, message: "" };
+  if (S.view === "sheets") renderSheets();
+  renderTopbar();
+  const job = await follow(res.job, (j) => {
+    Object.assign(S.cardsJob, { progress: j.progress, message: j.message });
+    if (S.view === "sheets" && S.sheet.result && S.sheet.result.id === sheet.id) renderSheets();
+  });
+  S.cardsJob = null;
+  renderTopbar();
+  if (job.state === "done") {
+    const now = Date.now();
+    const made = job.result.cards.map((c, i) => ({
+      id: `${sheet.id}-${now.toString(36)}-${i}`, deck: sheet.id, deckName: sheet.name, deckRange: sheet.range,
+      file: sheet.file, front: c.front, back: c.back, page: c.page, box: 1, due: now,
+    }));
+    storeCards([...allCards().filter((c) => c.deck !== sheet.id), ...made]);
+    toast(`${plural(made.length, "carte mémoire créée", "cartes mémoire créées")}.`, { action: "Réviser", duration: 10000,
+      onAction: () => { setView("cards"); startCards(sheet.id); } });
+  } else toast(job.message || "La création des cartes n'a pas abouti. Réessaie.", { duration: 8000 });
+  if (S.view === "sheets") renderSheets();
+}
+
+// Séance : les cartes à revoir aujourd'hui (d'un paquet ou de tous) ; si rien n'est dû, tout le paquet.
+function startCards(deckId = null) {
+  let pool = allCards().filter((c) => !deckId || c.deck === deckId);
+  const due = dueCards(pool);
+  if (due.length) pool = due;
+  if (!pool.length) return;
+  pool.sort(() => Math.random() - 0.5);
+  S.cardSession = { queue: pool.slice(0, 30).map((c) => c.id), index: 0, flipped: false, known: 0, total: Math.min(pool.length, 30), retried: [] };
+  renderCards(); $("#scroll").scrollTop = 0;
+}
+
+function rateCard(knew) {
+  const ss = S.cardSession;
+  const id = ss.queue[ss.index];
+  const list = allCards();
+  const card = list.find((c) => c.id === id);
+  const first = !ss.retried.includes(id);
+  if (card) {
+    if (knew) {
+      if (first) { card.box = Math.min(card.box + 1, 5); card.due = Date.now() + CARD_DAYS[card.box] * DAY; ss.known++; }
+    } else {
+      card.box = 1; card.due = Date.now() + DAY;
+      if (first) { ss.retried.push(id); ss.queue.push(id); }  // on la revoit en fin de séance
+    }
+    storeCards(list);
+  }
+  ss.index++; ss.flipped = false;
+  renderCards();
+}
+
+function renderCards() {
+  const col = $("#column");
+  const ss = S.cardSession;
+  if (ss) { col.innerHTML = `<div id="banners"></div>${ss.index < ss.queue.length ? cardView() : cardSummary()}`; renderBanners(); return; }
+  const all = allCards(), due = dueCards(all), list = decks();
+  const empty = `<div class="card cards-empty">
+      <p>Les cartes mémoire se créent à partir d'une fiche de révision : ouvre une fiche, puis clique sur <strong>Créer des cartes mémoire</strong>.</p>
+      <button class="btn btn-primary" data-act="view" data-view="sheets">${icon("sheet")} Aller à mes fiches</button>
+    </div>`;
+  col.innerHTML = `<div id="banners"></div>
+    ${studyHead("cards", "Cartes mémoire", "Une question au recto, la réponse au verso. Celles que tu sais reviennent de plus en plus tard, les autres dès le lendemain.")}
+    ${!all.length ? empty : due.length ? `<div class="review-card">
+        <div class="review-count">${due.length}</div>
+        <div class="review-text"><strong>${due.length > 1 ? "cartes à réviser" : "carte à réviser"} aujourd'hui</strong>
+          <span>Environ ${Math.max(1, Math.round(due.length * 12 / 60))} min. Réponds dans ta tête, puis retourne la carte.</span></div>
+        <button class="btn btn-primary" data-act="cards-start">${icon("cards")} Réviser</button>
+      </div>` : `<div class="review-card calm"><div class="review-text"><strong>Rien à réviser aujourd'hui.</strong>
+        <span>Tu peux quand même revoir un paquet ci-dessous.</span></div></div>`}
+    ${list.length ? `<div class="saved-title">Mes paquets <span class="count-pill">${list.length}</span></div>
+      <div class="saved">${list.map((d) => {
+        const dueN = dueCards(d.cards).length, learnt = d.cards.filter((c) => c.box >= 4).length;
+        return `<div class="saved-item">
+          <button class="saved-open" data-act="cards-start" data-deck="${esc(d.id)}">
+            <span class="tool-icon">${icon("cards")}</span>
+            <span class="saved-text"><strong>${esc(d.name)}</strong>
+              <span>${esc(cap(d.range || ""))}, ${plural(d.cards.length, "carte", "cartes")}, ${learnt} bien ${learnt > 1 ? "sues" : "sue"}${dueN ? `, ${dueN} à revoir` : ""}</span></span>
+          </button>
+          <button class="icon-btn" data-act="cards-del" data-deck="${esc(d.id)}" aria-label="Supprimer ce paquet" title="Supprimer ce paquet">${icon("trash")}</button>
+        </div>`;
+      }).join("")}</div>` : ""}`;
+  renderBanners();
+}
+
+function cardView() {
+  const ss = S.cardSession;
+  const card = allCards().find((c) => c.id === ss.queue[ss.index]);
+  if (!card) { ss.index++; return ss.index < ss.queue.length ? cardView() : cardSummary(); }
+  const again = ss.retried.includes(card.id) && ss.queue.indexOf(card.id) < ss.index;
+  return `
+    <div class="flash-top">
+      <span>Carte ${Math.min(ss.index + 1, ss.queue.length)} sur ${ss.queue.length}${again ? ", on la retente" : ""}</span>
+      <button class="btn btn-ghost btn-sm" data-act="cards-stop">Terminer</button>
+    </div>
+    <div class="progress"><div style="width:${Math.round(ss.index / ss.queue.length * 100)}%"></div></div>
+    <div class="flash ${ss.flipped ? "flipped" : ""}" data-act="cards-flip" role="button" tabindex="0"
+         aria-label="${ss.flipped ? "Réponse affichée" : "Retourner la carte pour voir la réponse"}">
+      <div class="flash-inner">
+        <div class="flash-face flash-front"><p>${esc(card.front)}</p><span class="flash-from">${esc(card.deckName)}</span></div>
+        <div class="flash-face flash-back"><p>${esc(card.back)}</p>
+          ${card.page ? `<span class="flash-from">${pageBtn(card.file, card.page)}</span>` : ""}</div>
+      </div>
+    </div>
+    <div class="flash-actions">${ss.flipped
+      ? `<button class="btn btn-ghost btn-lg flash-no" data-act="cards-rate" data-knew="0">${icon("x")} Pas encore</button>
+         <button class="btn btn-primary btn-lg" data-act="cards-rate" data-knew="1">${icon("check")} Je savais</button>`
+      : `<button class="btn btn-primary btn-lg" data-act="cards-flip">Voir la réponse</button>`}</div>
+    <p class="flash-keys">Clavier : Espace pour retourner, ← pas encore, → je savais.</p>`;
+}
+
+function cardSummary() {
+  const ss = S.cardSession;
+  const ratio = ss.total ? ss.known / ss.total : 1;
+  const msg = ratio >= 0.8 ? "Très bien, tu les connais !" : ratio >= 0.5 ? "Bonne séance, ça rentre." : "C'est en les revoyant qu'on les retient.";
+  return `<div class="exam-head">
+      <div class="study-icon">${icon("cards")}</div>
+      <div class="exam-title"><h2>Séance terminée</h2>
+        <p class="remark">${msg}</p>
+        <p>Tu savais ${plural(ss.known, "carte", "cartes")} sur ${ss.total} du premier coup.
+        ${ss.retried.length ? `${plural(ss.retried.length, "carte reviendra", "cartes reviendront")} demain.` : "Elles reviendront dans quelques jours."}</p>
+        <div class="row"><button class="btn btn-primary" data-act="cards-stop">${icon("left")} Retour aux paquets</button></div>
+      </div>
+      ${gradeMark(`${ss.known}`, ss.total)}
+    </div>`;
+}
+
 // ---------- entraînement : QCM et devoirs ----------
+// Sauvegarde : l'examen en cours survit à la fermeture de l'application ; les résultats
+// forment un historique ; les questions de QCM ratées reviennent en « Revoir mes erreurs ».
+const loadJSON = (k, fallback) => { try { return JSON.parse(pref(k) || "") ?? fallback; } catch (e) { return fallback; } };
+const saveJSON = (k, v) => pref(k, JSON.stringify(v));
+const DAY = 86400000;
+const REVIEW_DAYS = [0, 0, 1, 3, 7];   // jours avant la prochaine révision quand une question monte en boîte 2, 3 ou 4
+
+function saveExam() {
+  const ex = S.exam;
+  if (!ex.data) return pref("currentExam", "");
+  saveJSON("currentExam", { data: { ...ex.data, loading: false }, answers: ex.answers, submitted: ex.submitted, grade: ex.grade });
+}
+function restoreExam() {
+  const saved = loadJSON("currentExam", null);
+  if (saved && saved.data && saved.data.questions && saved.data.questions.length) Object.assign(S.exam, saved);
+}
+
+function history() { return loadJSON("examHistory", []); }
+function addHistory(entry) { saveJSON("examHistory", [entry, ...history()].slice(0, 60)); }
+
+function reviewItems() { return loadJSON("reviewItems", []); }
+function dueItems() { const now = Date.now(); return reviewItems().filter((it) => it.due <= now); }
+const itemId = (file, q) => `${file}|${q.question}`;
+
+// Après un QCM : une question ratée entre (ou revient) dans la boîte 1 ; une question
+// déjà à revoir et réussie monte d'une boîte et reviendra plus tard ; après la boîte 4, elle est acquise.
+function updateReview(d, answers) {
+  const items = reviewItems();
+  const now = Date.now();
+  let mastered = 0, added = 0;
+  d.questions.forEach((q, i) => {
+    const file = q.file || d.file;
+    const id = itemId(file, q);
+    const k = items.findIndex((it) => it.id === id);
+    const right = answers[i] === q.answer;
+    if (!right) {
+      const item = { id, file, name: q.name || d.name, question: q.question, choices: q.choices, answer: q.answer,
+                     explanation: q.explanation, page: q.page, box: 1, due: d.review ? now + DAY : now };
+      if (k >= 0) items[k] = item; else { items.push(item); added++; }
+    } else if (k >= 0) {
+      const box = items[k].box + 1;
+      if (box > 4) { items.splice(k, 1); mastered++; }
+      else Object.assign(items[k], { box, due: now + REVIEW_DAYS[box] * DAY });
+    }
+  });
+  saveJSON("reviewItems", items);
+  return { mastered, added };
+}
+
+function startReview() {
+  const due = dueItems().sort(() => Math.random() - 0.5).slice(0, 20);
+  if (!due.length) return;
+  const questions = due.map((it) => {
+    const q = { question: it.question, choices: [...it.choices], answer: it.answer, explanation: it.explanation,
+                page: it.page, file: it.file, name: it.name };
+    shuffleChoices(q);
+    return q;
+  });
+  const data = { kind: "qcm", review: true, name: "Mes erreurs à revoir", file: due[0].file, range: "", questions };
+  Object.assign(S.exam, { data, answers: [], submitted: false, grade: null, gradeJob: null, error: null });
+  saveExam(); renderTrain(); $("#scroll").scrollTop = 0;
+}
+
 function renderTrain() {
   const ex = S.exam;
   let html = `<div id="banners"></div>`;
@@ -821,6 +1123,49 @@ function renderTrain() {
   else html += ex.data.kind === "devoir" ? homeworkView() : qcmView();
   $("#column").innerHTML = html;
   renderBanners();
+  if (!ex.data) updateEstimate();
+}
+
+// Redessine l'examen sans faire perdre la saisie en cours (questions qui arrivent pendant qu'on écrit).
+function renderTrainKeepFocus() {
+  const a = document.activeElement, id = a && a.id;
+  const sel = id && a.selectionStart != null ? [a.selectionStart, a.selectionEnd] : null;
+  const top = $("#scroll").scrollTop;
+  renderTrain();
+  $("#scroll").scrollTop = top;
+  const el = id && document.getElementById(id);
+  if (el) { el.focus({ preventScroll: true }); if (sel) el.setSelectionRange(...sel); }
+}
+
+function reviewCard() {
+  const all = reviewItems(), due = dueItems();
+  if (!all.length) return "";
+  if (due.length) {
+    return `<div class="review-card">
+        <div class="review-count">${due.length}</div>
+        <div class="review-text"><strong>${due.length > 1 ? "questions ratées à revoir" : "question ratée à revoir"} aujourd'hui</strong>
+          <span>Réussis-les plusieurs fois, à quelques jours d'écart, pour les retenir pour de bon. C'est instantané.</span></div>
+        <button class="btn btn-primary" data-act="review">${icon("refresh")} Revoir mes erreurs</button>
+      </div>`;
+  }
+  const next = Math.min(...all.map((it) => it.due));
+  const days = Math.max(1, Math.round((next - Date.now()) / DAY));
+  return `<div class="review-card calm">
+      <div class="review-text"><strong>Rien à revoir aujourd'hui.</strong>
+        <span>${plural(all.length, "question", "questions")} en cours de mémorisation ; prochaine révision ${days === 1 ? "demain" : `dans ${days} jours`}.</span></div>
+    </div>`;
+}
+
+function historyList() {
+  const h = history();
+  if (!h.length) return "";
+  return `<div class="saved-title">Mes résultats <span class="count-pill">${h.length}</span></div>
+    <div class="results">${h.slice(0, 15).map((e) => `
+      <button class="result" data-act="history-open" data-id="${esc(e.id)}">
+        <span class="result-text"><strong>${esc(e.name)}</strong>
+          <span>${e.kind === "devoir" ? "Devoir" : "QCM"} de ${plural(e.data.questions.length, "question", "questions")}, ${esc(e.data.range)}, le ${fmtDate(e.date)}</span></span>
+        <span class="result-grade">${fmtNum(e.grade20)}<small>/20</small></span>
+      </button>`).join("")}</div>`;
 }
 
 function trainSetup() {
@@ -830,6 +1175,7 @@ function trainSetup() {
   if (!counts.includes(f.count)) f.count = homework ? 3 : 10;
   return `
     ${studyHead("target", "Entraînement", "Un examen blanc créé à partir de ton cours, puis corrigé, avec la page où revoir chaque réponse.")}
+    ${reviewCard()}
     <div class="card">
       ${coursePicker(busy)}
       <div class="form-grid">
@@ -842,20 +1188,21 @@ function trainSetup() {
       <p class="card-text">${homework
         ? "Questions ouvertes avec barème : tu rédiges tes réponses, puis je corrige ta copie et je la note sur 20."
         : "Quatre propositions par question, une seule bonne réponse. Correction et explications à la fin."}</p>
-      ${slowHint()}
+      ${estimateBox()}
       <div class="card-actions">
         <button class="btn btn-primary" data-act="make-exam" ${busy || block ? "disabled" : ""}>${icon("sparkle")} Créer l'examen</button>
         ${block && !busy ? `<span class="muted">${esc(block)}</span>` : ""}
       </div>
       ${busy ? jobProgress(ex.job, "Je prépare tes questions…") : ""}
       ${ex.error ? errorNote(ex.error) : ""}
-    </div>`;
+    </div>
+    ${historyList()}`;
 }
 
 // En-tête d'examen ; une fois corrigé, la note entourée au stylo rouge et la remarque du correcteur.
 function examHead(d, subtitle, result = null) {
-  const kind = d.kind === "devoir" ? "edit" : "target";
-  const newBtn = `<button class="btn btn-ghost btn-sm" data-act="exam-new">${icon("plus")} Nouvel examen</button>`;
+  const kind = d.kind === "devoir" ? "edit" : d.review ? "refresh" : "target";
+  const newBtn = `<button class="btn btn-ghost btn-sm" data-act="exam-new">${icon(d.review ? "left" : "plus")} ${d.review ? "Retour" : "Nouvel examen"}</button>`;
   return `<div class="exam-head">
       <div class="study-icon">${icon(kind)}</div>
       <div class="exam-title">
@@ -864,7 +1211,7 @@ function examHead(d, subtitle, result = null) {
         ${result ? `
           <p class="remark">${result.remark}</p>
           <div class="score-line"><span>${result.line}</span>
-            <button class="btn btn-ghost btn-sm" data-act="exam-again">${icon("refresh")} ${result.again}</button>${newBtn}</div>`
+            ${result.again ? `<button class="btn btn-ghost btn-sm" data-act="exam-again">${icon("refresh")} ${result.again}</button>` : ""}${newBtn}</div>`
         : `<div class="row">${newBtn}</div>`}
       </div>
       ${result ? gradeMark(fmtNum(result.grade)) : ""}
@@ -879,29 +1226,43 @@ function remark(ratio) {
 }
 const on20 = (part, whole) => Math.round(part / whole * 40) / 2;
 
+// Questions encore en préparation : l'élève répond déjà aux premières.
+function moreComing(d) {
+  if (!d.loading) return "";
+  const j = S.exam.job;
+  const left = Math.max(0, (d.expected || 0) - d.questions.length);
+  return `<div class="more-coming"><span class="spinner"></span>
+      <span>${left ? `Encore ${plural(left, "question", "questions")} en préparation` : "Dernières vérifications"}${j && j.message ? ` (${esc(j.message.toLowerCase())})` : ""}.
+      Tu peux commencer à répondre.</span></div>`;
+}
+
 function qcmView() {
   const ex = S.exam, d = ex.data, done = ex.submitted, n = d.questions.length;
   const answered = ex.answers.filter((a) => a != null).length;
   const score = d.questions.filter((q, i) => ex.answers[i] === q.answer).length;
-  const result = done && { grade: on20(score, n), remark: remark(score / n), again: "Refaire ce QCM",
-    line: `${plural(score, "bonne réponse", "bonnes réponses")} sur ${n}.` };
-  let html = examHead(d, `QCM de ${plural(n, "question", "questions")}, niveau ${esc(d.difficulty || "moyen")}, ${esc(d.range)}`, result);
+  const result = done && { grade: on20(score, n), remark: remark(score / n), again: d.review ? "" : "Refaire ce QCM",
+    line: `${plural(score, "bonne réponse", "bonnes réponses")} sur ${n}.${d.reviewNote ? " " + d.reviewNote : ""}` };
+  const subtitle = d.review ? `${plural(n, "question ratée", "questions ratées")} à retenter, tirées de tes QCM.`
+    : `QCM de ${plural(d.loading ? d.expected : n, "question", "questions")}, niveau ${esc(d.difficulty || "moyen")}, ${esc(d.range)}`;
+  let html = examHead(d, subtitle, result);
   html += d.questions.map((q, i) => {
     const a = ex.answers[i];
     return `<section class="q">
-        <div class="q-head"><span class="q-n">${i + 1}</span><div class="q-text">${esc(q.question)}</div></div>
+        <div class="q-head"><span class="q-n">${i + 1}</span><div class="q-text">${esc(q.question)}
+          ${d.review ? `<div class="q-source">${esc(q.name)}</div>` : ""}</div></div>
         <div class="q-choices">${q.choices.map((c, j) => {
           const cls = done ? (j === q.answer ? "right" : j === a ? "wrong" : "") : "";
           const mark = done && j === q.answer ? icon("check") : done && j === a ? icon("x") : "";
           return `<button class="q-choice ${cls}" data-act="qcm-pick" data-q="${i}" data-c="${j}" aria-pressed="${a === j}" ${done ? "disabled" : ""}>
               <span class="q-letter">${"ABCD"[j]}</span><span class="q-label">${esc(c)}</span>${mark}</button>`;
         }).join("")}</div>
-        ${done ? `<div class="q-expl">${a == null ? "<strong>Pas de réponse.</strong> " : ""}${esc(q.explanation)} ${pageBtn(d.file, q.page)}</div>` : ""}
+        ${done ? `<div class="q-expl">${a == null ? "<strong>Pas de réponse.</strong> " : ""}${esc(q.explanation)} ${pageBtn(q.file || d.file, q.page)}</div>` : ""}
       </section>`;
   }).join("");
+  html += moreComing(d);
   if (!done) {
     html += `<div class="submit-bar"><span id="answered">${answered}/${n} réponses</span>
-      <button class="btn btn-primary btn-lg" data-act="qcm-submit">${icon("check")} Valider mes réponses</button></div>`;
+      <button class="btn btn-primary btn-lg" data-act="qcm-submit" ${d.loading ? "disabled" : ""}>${icon("check")} ${d.loading ? "Valider (quand tout est prêt)" : "Valider mes réponses"}</button></div>`;
   }
   return html;
 }
@@ -912,7 +1273,9 @@ function homeworkView() {
   const answered = d.questions.filter((_, i) => (ex.answers[i] || "").trim()).length;
   const result = g && { grade: g.on20, remark: remark(g.total / g.max), again: "Refaire ce devoir",
     line: `${fmtNum(g.total)} points sur ${g.max}.` };
-  let html = examHead(d, `Devoir de ${plural(n, "question", "questions")} sur ${total} points, ${esc(d.range)}`, result);
+  const subtitle = d.loading ? `Devoir de ${plural(d.expected, "question", "questions")}, ${esc(d.range)}`
+    : `Devoir de ${plural(n, "question", "questions")} sur ${total} points, ${esc(d.range)}`;
+  let html = examHead(d, subtitle, result);
   html += d.questions.map((q, i) => {
     const r = g && g.items[i];
     return `<section class="q">
@@ -929,10 +1292,11 @@ function homeworkView() {
         </div>
       </section>`;
   }).join("");
+  html += moreComing(d);
   if (!g) {
     html += grading ? jobProgress(ex.gradeJob, "Je corrige ta copie…")
       : `<div class="submit-bar"><span id="answered">${answered}/${n} réponses rédigées</span>
-          <button class="btn btn-primary btn-lg" data-act="hw-submit" ${modeReady() ? "" : "disabled"}>${icon("check")} Rendre ma copie</button></div>`;
+          <button class="btn btn-primary btn-lg" data-act="hw-submit" ${modeReady() && !d.loading ? "" : "disabled"}>${icon("check")} ${d.loading ? "Rendre (quand tout est prêt)" : "Rendre ma copie"}</button></div>`;
   }
   if (ex.error) html += errorNote(ex.error);
   return html;
@@ -948,21 +1312,41 @@ async function makeExam() {
   S.exam.error = null;
   S.exam.job = { t0: Date.now(), progress: 0, message: "" };
   renderTopbar(); renderTrain();
+  // L'examen s'ouvre dès les premières questions ; les suivantes s'ajoutent au fur et à mesure.
+  const data = { kind: f.kind, file: c.file, name: c.name, range: r.label, difficulty: f.difficulty,
+                 questions: [], loading: true, expected: f.count };
+  const attach = () => {
+    Object.assign(S.exam, { data, answers: [], submitted: false, grade: null, gradeJob: null, error: null });
+    saveExam();
+  };
+  let announced = false;
   const job = await follow(res.job, (j) => {
     Object.assign(S.exam.job, { progress: j.progress, message: j.message });
-    if (S.view === "train" && !S.exam.data) renderTrain();
+    const qs = j.questions || [];
+    if (qs.length > data.questions.length) {
+      data.questions = qs;
+      if (!S.exam.data) attach();
+      if (S.exam.data === data) {
+        saveExam();
+        if (S.view === "train") renderTrainKeepFocus();
+        else if (!announced) {
+          announced = true;
+          toast("Les premières questions de ton examen sont prêtes.", { action: "Commencer", onAction: () => setView("train"), duration: 10000 });
+        }
+      } else if (!announced) {
+        announced = true;  // l'élève regarde un autre examen : on ne le remplace pas sans son accord
+        toast("Les premières questions de ton examen sont prêtes.", { action: "Commencer", onAction: () => { attach(); setView("train"); }, duration: 10000 });
+      }
+    } else if (S.view === "train" && !S.exam.data) renderTrain();
   });
   S.exam.job = null;
+  data.loading = false;
+  if (job.state === "done") data.questions = job.result.questions;
+  else if (data.questions.length) toast(`Je n'ai pu préparer que ${plural(data.questions.length, "question", "questions")} : ${job.message || "le modèle a cessé de répondre."}`, { duration: 9000 });
+  else S.exam.error = job.message || "La création de l'examen n'a pas abouti. Réessaie.";
+  if (S.exam.data === data) saveExam();
   renderTopbar();
-  if (job.state === "done") {
-    const data = { ...job.result, range: r.label, difficulty: f.difficulty };
-    const open = () => { Object.assign(S.exam, { data, answers: [], submitted: false, grade: null, gradeJob: null, error: null }); setView("train"); };
-    if (S.view === "train" && !S.exam.data) open();
-    else toast("Ton examen est prêt.", { action: "Commencer", onAction: open, duration: 10000 });
-  } else {
-    S.exam.error = job.message || "La création de l'examen n'a pas abouti. Réessaie.";
-    if (S.view === "train") renderTrain(); else toast(S.exam.error);
-  }
+  if (S.view === "train") renderTrainKeepFocus();
 }
 
 async function gradeHomework() {
@@ -982,11 +1366,30 @@ async function gradeHomework() {
   });
   if (S.exam.data !== d) return;  // l'élève est passé à un autre examen entre-temps
   ex.gradeJob = null;
-  if (job.state === "done") ex.grade = job.result;
-  else ex.error = job.message || "La correction n'a pas abouti. Réessaie.";
+  if (job.state === "done") {
+    ex.grade = job.result;
+    addHistory({ id: Date.now().toString(36), date: Date.now(), kind: "devoir", name: d.name, grade20: ex.grade.on20,
+                 data: d, answers: [...ex.answers], grade: ex.grade });
+    saveExam();
+  } else ex.error = job.message || "La correction n'a pas abouti. Réessaie.";
   renderTopbar();
   if (S.view === "train") { renderTrain(); if (ex.grade) $("#scroll").scrollTop = 0; }
   else if (ex.grade) toast("Ta copie est corrigée.", { action: "Voir ma note", onAction: () => setView("train"), duration: 10000 });
+}
+
+function submitQcm() {
+  const ex = S.exam, d = ex.data;
+  ex.submitted = true;
+  const n = d.questions.length, score = d.questions.filter((q, i) => ex.answers[i] === q.answer).length;
+  const { mastered, added } = updateReview(d, ex.answers);
+  if (d.review) d.reviewNote = mastered ? `${plural(mastered, "question acquise", "questions acquises")} pour de bon.` : "";
+  else {
+    d.reviewNote = added ? `${plural(added, "question ratée reviendra", "questions ratées reviendront")} dans « Revoir mes erreurs ».` : "";
+    addHistory({ id: Date.now().toString(36), date: Date.now(), kind: "qcm", name: d.name, grade20: on20(score, n),
+                 data: d, answers: [...ex.answers] });
+  }
+  saveExam();
+  renderTrain(); $("#scroll").scrollTop = 0;
 }
 
 // ---------- visionneuse de page ----------
@@ -1228,28 +1631,54 @@ document.addEventListener("click", async (e) => {
       break;
     case "print": window.print(); break;
     case "make-exam": makeExam(); break;
+    case "make-cards": if (S.sheet.result) makeCards(S.sheet.result); break;
+    case "cards-deck": setView("cards"); startCards(t.dataset.deck); break;
+    case "cards-start": startCards(t.dataset.deck || null); break;
+    case "cards-flip": if (S.cardSession && !S.cardSession.flipped) { S.cardSession.flipped = true; renderCards(); } break;
+    case "cards-rate": rateCard(t.dataset.knew === "1"); break;
+    case "cards-stop": S.cardSession = null; renderCards(); $("#scroll").scrollTop = 0; break;
+    case "cards-del": {
+      const before = allCards();
+      const gone = before.filter((c) => c.deck === t.dataset.deck);
+      storeCards(before.filter((c) => c.deck !== t.dataset.deck));
+      renderCards();
+      toast("Paquet supprimé.", { action: "Annuler", duration: 8000, onAction: () => {
+        storeCards([...allCards(), ...gone]); if (S.view === "cards") renderCards();
+      } });
+      break;
+    }
     case "qcm-pick": {
       if (S.exam.submitted) break;
       S.exam.answers[Number(t.dataset.q)] = Number(t.dataset.c);
       t.parentElement.querySelectorAll(".q-choice").forEach((b) => b.setAttribute("aria-pressed", b === t));
+      saveExam();
       const n = S.exam.data.questions.length;
       $("#answered").textContent = `${S.exam.answers.filter((a) => a != null).length}/${n} réponses`;
       break;
     }
-    case "qcm-submit": S.exam.submitted = true; renderTrain(); $("#scroll").scrollTop = 0; break;
+    case "qcm-submit": submitQcm(); break;
+    case "review": startReview(); break;
+    case "full-course": S.form.start = 1; S.form.end = currentCourse().pages; renderMain(); break;
+    case "history-open": {
+      const e = history().find((x) => x.id === t.dataset.id);
+      if (!e) break;
+      Object.assign(S.exam, { data: e.data, answers: [...e.answers], submitted: e.kind === "qcm", grade: e.grade || null, gradeJob: null, error: null });
+      saveExam(); renderTrain(); $("#scroll").scrollTop = 0;
+      break;
+    }
     case "hw-submit": gradeHomework(); break;
     case "exam-again":
       Object.assign(S.exam, { answers: [], submitted: false, grade: null, error: null });
-      if (S.exam.data.kind === "qcm") S.exam.data.questions.forEach(shuffleChoices);
-      renderTrain(); $("#scroll").scrollTop = 0;
+      if (S.exam.data.kind === "qcm") S.exam.data = { ...S.exam.data, questions: S.exam.data.questions.map((q) => { const c = { ...q }; shuffleChoices(c); return c; }) };
+      saveExam(); renderTrain(); $("#scroll").scrollTop = 0;
       break;
     case "exam-new": {
       const previous = { ...S.exam };
       const started = previous.answers.some((a) => a != null && a !== "") && !previous.submitted && !previous.grade;
       Object.assign(S.exam, { data: null, answers: [], submitted: false, grade: null, gradeJob: null, error: null });
-      renderTopbar(); renderTrain(); $("#scroll").scrollTop = 0;
+      saveExam(); renderTopbar(); renderTrain(); $("#scroll").scrollTop = 0;
       if (started) toast("Examen en cours abandonné.", { action: "Annuler", duration: 8000, onAction: () => {
-        if (!S.exam.data) { Object.assign(S.exam, previous); setView("train"); }
+        if (!S.exam.data) { Object.assign(S.exam, previous); saveExam(); setView("train"); }
       } });
       break;
     }
@@ -1283,6 +1712,12 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  const ss = S.cardSession;
+  if (ss && S.view === "cards" && ss.index < ss.queue.length && !$("#layer").innerHTML && !e.target.matches("input, textarea, select")) {
+    if ((e.key === " " || e.key === "Enter") && !ss.flipped && !e.target.matches("button")) { e.preventDefault(); ss.flipped = true; renderCards(); return; }
+    if (ss.flipped && e.key === "ArrowRight") { e.preventDefault(); rateCard(true); return; }
+    if (ss.flipped && e.key === "ArrowLeft") { e.preventDefault(); rateCard(false); return; }
+  }
   if (S.viewerKeys && (e.key === "ArrowLeft" || e.key === "ArrowRight")) S.viewerKeys(e);
   if (e.key === "Escape" && $("#layer").innerHTML) { closeLayer(); refresh({ quiet: true }); }
   if ((e.key === "Enter" || e.key === " ") && e.target.matches(".dropzone")) { e.preventDefault(); $("#file-input").click(); }
@@ -1303,10 +1738,12 @@ document.addEventListener("input", (e) => {
   const t = e.target;
   if (t.matches("[data-ans]")) {
     S.exam.answers[Number(t.dataset.ans)] = t.value;
+    clearTimeout(S.saveTimer); S.saveTimer = setTimeout(saveExam, 600);
     const d = S.exam.data, el = $("#answered");
     if (d && el) el.textContent = `${d.questions.filter((_, i) => (S.exam.answers[i] || "").trim()).length}/${d.questions.length} réponses rédigées`;
   } else if (t.matches("[data-f=start], [data-f=end]")) {
     S.form[t.dataset.f] = t.value === "" ? null : Number(t.value);
+    clearTimeout(S.estimateTimer); S.estimateTimer = setTimeout(updateEstimate, 400);
   }
 });
 document.addEventListener("change", (e) => {

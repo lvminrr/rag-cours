@@ -55,6 +55,10 @@ folder = ROOT / "dist" / NAME
 (folder / "LISEZ-MOI.txt").write_text(
     "Assistant de révision\n"
     "=====================\n\n"
+    "Avant de commencer : prévois environ 7 Go de téléchargement et d'espace disque.\n"
+    "- 2,3 Go pour l'outil qui lit les cours (toujours nécessaire, téléchargé à la première ouverture) ;\n"
+    "- 4,7 Go pour l'assistant privé (ou 1,9 Go pour sa version légère), seulement si tu utilises le mode privé.\n"
+    "Avec le mode en ligne, seuls les 2,3 Go sont nécessaires.\n\n"
     f"1. Double-clique sur « {NAME}.exe ».\n"
     "2. À la première ouverture, l'application télécharge l'outil qui lit les cours\n"
     "   (environ 2,3 Go, une seule fois) : garde-la ouverte et connectée à Internet.\n"

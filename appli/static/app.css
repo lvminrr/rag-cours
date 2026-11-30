@@ -401,6 +401,59 @@ select.input { appearance: auto; padding-right: 8px; }
 .saved-text span { font-size: 13.5px; color: var(--muted); }
 .saved-item .icon-btn:hover { color: var(--red); background: var(--red-soft); }
 
+.linkish { display: inline-block; margin: -6px 0 14px; padding: 0; border: 0; background: none; color: var(--accent);
+           font-size: 14px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+.linkish:disabled { opacity: .5; cursor: not-allowed; }
+.hint strong { color: var(--ink); }
+
+/* Revoir mes erreurs : la pile de questions ratées qui attendent */
+.review-card { display: flex; align-items: center; gap: 16px; padding: 16px 18px; margin-bottom: 16px; border-radius: var(--r-ctrl);
+               background: var(--paper); border: 1px solid var(--line); box-shadow: inset 4px 0 0 var(--red); }
+.review-card.calm { box-shadow: inset 4px 0 0 var(--ok); }
+.review-count { font: 700 40px/1 var(--hand); color: var(--red); min-width: 34px; text-align: center; }
+.review-text { flex: 1; min-width: 0; }
+.review-text strong { display: block; font-size: 15.5px; }
+.review-text span { color: var(--muted); font-size: 14px; }
+
+/* Historique des notes */
+.results { display: grid; gap: 8px; }
+.result { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; padding: 10px 14px; border-radius: var(--r-paper);
+          background: var(--paper); border: 1px solid var(--line); color: var(--ink); transition: border-color .15s; }
+.result:hover { border-color: var(--line-strong); }
+.result-text { flex: 1; min-width: 0; }
+.result-text strong { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result-text span { font-size: 13.5px; color: var(--muted); }
+.result-grade { font: 700 26px/1 var(--hand); color: var(--red); white-space: nowrap; }
+.result-grade small { font-size: 17px; }
+
+/* Questions encore en préparation */
+.more-coming { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 14px 16px; border-radius: var(--r-ctrl);
+               border: 1.5px dashed var(--line-strong); color: var(--ink-2); font-size: 14.5px; }
+.q-source { margin-top: 2px; font-size: 13px; font-weight: 600; color: var(--muted); }
+
+/* ============ Cartes mémoire : une carte bristol qu'on retourne ============ */
+.cards-empty p { margin: 0 0 14px; color: var(--ink-2); }
+.flash-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; color: var(--muted); font-size: 14.5px; font-weight: 650; }
+.flash { margin: 26px auto 0; max-width: 620px; perspective: 1400px; cursor: pointer; outline-offset: 6px; }
+.flash.flipped { cursor: default; }
+.flash-inner { display: grid; transition: transform .45s cubic-bezier(.2, .8, .2, 1); transform-style: preserve-3d; }
+.flash.flipped .flash-inner { transform: rotateY(180deg); }
+.flash-face {
+  grid-area: 1 / 1; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+  min-height: 300px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 18px;
+  padding: 46px 40px 26px; text-align: center; border-radius: var(--r-paper); background-color: var(--paper); box-shadow: var(--lift);
+  background-image: linear-gradient(to bottom, transparent 30px, var(--margin) 30px, var(--margin) 32px, transparent 32px),
+                    repeating-linear-gradient(to bottom, transparent 0 31px, var(--rule) 31px 32px);
+}
+.flash-face p { margin: 0; max-width: 46ch; }
+.flash-front p { font-size: 22px; font-weight: 700; line-height: 1.35; }
+.flash-back { transform: rotateY(180deg); }
+.flash-back p { font-size: 19px; line-height: 1.5; color: var(--accent); }
+.flash-from { font-size: 13.5px; color: var(--muted); font-weight: 600; }
+.flash-actions { display: flex; justify-content: center; gap: 12px; margin-top: 26px; flex-wrap: wrap; }
+.flash-no:hover:not(:disabled) { color: var(--red); border-color: var(--red); }
+.flash-keys { text-align: center; color: var(--muted); font-size: 13px; margin: 14px 0 0; }
+
 /* ============ La fiche : une fiche bristol ============ */
 .sheet-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 16px; }
 .preview-label { margin: 24px 2px 8px; font-weight: 700; color: var(--ink-2); }

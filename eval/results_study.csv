@@ -1,0 +1,4 @@
+date,label,llm,niveau,demandees,n,explication_recopiee,bonne_plus_longue,fourre_tout,doublons,generalite_hors_cours,ecartees,secondes
+2026-11-30 17:15,qcm-v1,qwen2.5:7b,moyen,12,12,5,3,0,1,0,0,355
+2026-11-30 17:23,qcm-v2,qwen2.5:7b,moyen,12,11,1,0,0,0,1,1,372
+2026-11-30 18:01,qcm-v3,qwen2.5:7b,moyen,12,11,0,2,0,0,0,1,319

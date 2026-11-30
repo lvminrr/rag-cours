@@ -7,6 +7,7 @@ Il n'écoute que sur 127.0.0.1 : rien n'est accessible depuis le réseau.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -25,7 +26,7 @@ from pydantic import BaseModel
 
 import src.generation as gen
 from src import corpus, study
-from src.paths import COURS_DIR, ENV_FILE
+from src.paths import COURS_DIR, DATA_DIR, ENV_FILE
 from src.retrieval import CFG, get_model, indexed_sources, search
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -45,6 +46,39 @@ async def no_stale_interface(request, call_next):
     return response
 index_lock = threading.Lock()   # une seule (ré)indexation à la fois, et pas pendant une recherche
 jobs: dict[str, dict] = {}      # tâches longues : préparation, indexation, installation
+_last_ping = time.time()        # dernier signe de vie de la fenêtre de l'application
+
+
+def touch():
+    global _last_ping
+    _last_ping = time.time()
+
+
+_last_bye = 0.0                 # moment où la fenêtre a annoncé sa fermeture
+
+
+def seconds_since_ping() -> float:
+    return time.time() - _last_ping
+
+
+def window_closed(grace: float) -> bool:
+    """Vrai si la fenêtre a annoncé sa fermeture il y a plus de `grace` secondes sans se manifester depuis
+    (un simple rechargement de la page renvoie aussitôt un signe de vie)."""
+    return _last_bye > _last_ping and time.time() - _last_bye > grace
+
+
+@app.post("/api/bye")
+def bye():
+    global _last_bye
+    _last_bye = time.time()
+    return {"ok": True}
+
+
+@app.get("/api/ping")
+def ping():
+    """La fenêtre signale toutes les 5 s qu'elle est ouverte ; sans signe de vie, l'application se ferme."""
+    touch()
+    return {"ok": True}
 
 
 # ---------- tâches de fond ----------
@@ -407,6 +441,55 @@ def check_course(body: StudyIn):
         raise HTTPException(400, "La première page doit être avant la dernière.")
 
 
+MEMORY_DIR = DATA_DIR / "memoire"
+MEMORY_KEY = re.compile(r"^[A-Za-z]{1,40}$")
+
+
+@app.get("/api/store")
+def read_store():
+    """Mémoire de l'interface (fiches, résultats, erreurs à revoir, réglages), rangée avec les cours.
+
+    Elle ne peut pas rester dans le navigateur : le port change à chaque lancement,
+    et le navigateur verrait à chaque fois un site différent (donc une mémoire vide).
+    """
+    out = {}
+    if MEMORY_DIR.exists():
+        for f in MEMORY_DIR.glob("*.json"):
+            try:
+                out[f.stem] = json.loads(f.read_text(encoding="utf-8"))["value"]
+            except Exception:
+                continue  # fichier abîmé : on l'ignore plutôt que de tout bloquer
+    return out
+
+
+class StoreIn(BaseModel):
+    value: str | None
+
+
+@app.put("/api/store/{key}")
+def write_store(key: str, body: StoreIn):
+    if not MEMORY_KEY.match(key):
+        raise HTTPException(400, "Nom invalide.")
+    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+    target = MEMORY_DIR / f"{key}.json"
+    if body.value is None:
+        target.unlink(missing_ok=True)
+        return {"ok": True}
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"value": body.value}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, target)  # écriture d'un bloc : jamais de fichier à moitié écrit
+    return {"ok": True}
+
+
+@app.get("/api/study/estimate")
+def estimate(file: str, start: int | None = None, end: int | None = None):
+    """Nombre d'appels au modèle pour ces pages : l'interface en déduit une durée avant de lancer."""
+    try:
+        return {"blocks": study.count_blocks(file, start, end)}
+    except ValueError as err:
+        raise HTTPException(404, str(err))
+
+
 @app.post("/api/study/sheet")
 def new_sheet(body: StudyIn):
     check_course(body)
@@ -436,15 +519,38 @@ def new_exam(body: StudyIn):
     make = study.make_homework if homework else study.make_qcm
 
     def run(job):
-        def on_progress(done, total):
+        def on_progress(done, total, questions):
             job["progress"] = done / total
             job["message"] = f"Partie {min(done + 1, total)} sur {total}"
+            job["questions"] = list(questions)   # l'interface les affiche sans attendre la fin
         questions = study_job(job, body.mode, lambda: make(
             body.file, count, body.difficulty, body.start, body.end, model=model, on_progress=on_progress))
         return {"kind": body.kind, "questions": questions, "file": body.file,
                 "name": corpus.pretty_name(body.file)}
 
     return {"job": start_job("exam", run, single=False)}
+
+
+class CardsIn(BaseModel):
+    markdown: str
+    mode: str = "private"
+    model: str | None = None
+
+
+@app.post("/api/study/cards")
+def new_cards(body: CardsIn):
+    if not body.markdown.strip():
+        raise HTTPException(400, "Cette fiche est vide.")
+    model = pick_model(body.mode, body.model)
+
+    def run(job):
+        def on_progress(done, total):
+            job["progress"] = done / total
+            job["message"] = f"Partie {min(done + 1, total)} sur {total}"
+        return {"cards": study_job(job, body.mode, lambda: study.make_cards(
+            body.markdown[:40000], model=model, on_progress=on_progress))}
+
+    return {"job": start_job("cards", run, single=False)}
 
 
 class GradeIn(BaseModel):

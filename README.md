@@ -6,7 +6,7 @@ Le projet est surtout un exercice de méthode : chaque choix technique (découpa
 
 ## Aperçu
 
-![Réponse avec citations](app_reponse.png)
+![Un devoir rédigé, corrigé et noté par l'application (mode privé, qwen2.5:7b)](app_reponse.png)
 
 ## Pipeline
 
@@ -108,15 +108,19 @@ Une application à télécharger, pensée pour quelqu'un qui ne connaît rien à
 - **mode privé** : l'application guide l'installation du logiciel gratuit [Ollama](https://ollama.com/download), le démarre si besoin, puis installe l'assistant (version complète 4,7 Go ou légère 1,9 Go) d'un clic ;
 - **mode en ligne** : chacun colle sa propre clé Anthropic dans les réglages (elle reste sur son ordinateur).
 
-L'application a trois onglets :
+L'application a quatre onglets :
 
 - **Questions** : réponses tirées des cours, avec la page de chaque information. Les messages simples (« salut », « merci », « qui es-tu ? ») reçoivent une réponse normale, sans recherche dans les cours.
 - **Fiches** : fiche de révision d'un cours entier ou de quelques pages (notions, formules, pièges à éviter), où chaque point renvoie à sa page. Les fiches sont gardées dans l'application, et peuvent être copiées, imprimées ou enregistrées en PDF.
-- **Entraînement** : examen blanc au choix, **QCM** (correction et explication de chaque réponse) ou **devoir rédigé** (questions ouvertes avec barème, copie corrigée et notée sur 20, avec ce qui manquait et le corrigé). Trois niveaux : facile, moyen, difficile.
+- **Entraînement** : examen blanc au choix, **QCM** (correction et explication de chaque réponse) ou **devoir rédigé** (questions ouvertes avec barème, copie corrigée et notée sur 20, avec ce qui manquait et le corrigé). Trois niveaux : facile, moyen, difficile. Les questions s'affichent au fur et à mesure : on commence à répondre sans attendre la fin. Les notes sont gardées dans « Mes résultats ».
+- **Cartes** : cartes mémoire (question au recto, réponse au verso, avec la page) créées d'un clic à partir d'une fiche, en un seul appel au modèle (environ 1 min en mode privé). Révision espacée : une carte sue revient après 1, 3, 7 puis 21 jours ; une carte pas encore sue revient en fin de séance, puis le lendemain. Révision au clavier (Espace, ←, →).
+- **Revoir mes erreurs** : chaque question de QCM ratée revient, en répétition espacée (boîtes de Leitner : le lendemain, puis 3 et 7 jours plus tard après chaque réussite, jusqu'à être acquise). Instantané : rien n'est à générer.
 
-Fiches et examens sont créés à partir du texte des pages choisies, jamais de la mémoire du modèle (`src/study.py`). Le cours est découpé en blocs de quelques pages pour tenir dans la fenêtre de contexte d'un petit modèle local ; en mode privé, compter environ une minute par bloc.
+Fiches et examens sont créés à partir du texte des pages choisies, jamais de la mémoire du modèle (`src/study.py`). Le cours est découpé en blocs de quelques pages pour tenir dans la fenêtre de contexte d'un petit modèle local ; en mode privé, compter environ une minute par bloc. La durée estimée (nombre de blocs × durée mesurée d'un appel) est affichée avant de lancer.
 
-Les cours, l'index et la clé de chaque utilisateur sont rangés dans `%APPDATA%\AssistantRevision`, pas dans le dossier de l'application. Un cours retiré part dans une corbeille et peut être remis avec « Annuler ».
+Les cours, l'index, la clé et la mémoire de l'interface (fiches, résultats, erreurs à revoir, réglages, dans `memoire/`) de chaque utilisateur sont rangés dans `%APPDATA%\AssistantRevision`, pas dans le dossier de l'application. La mémoire ne peut pas rester dans le navigateur : le port local change à chaque lancement, et chaque port compte pour lui comme un site différent. Un cours retiré part dans une corbeille et peut être remis avec « Annuler ».
+
+Fermer la fenêtre ferme l'application ; un double-clic sur l'application déjà ouverte rouvre simplement sa fenêtre (une seule copie à la fois, pour ne pas abîmer l'index).
 
 L'application n'est pas signée : Windows peut afficher « Windows a protégé votre ordinateur » ; il faut cliquer sur « Informations complémentaires » puis « Exécuter quand même ».
 
@@ -154,9 +158,11 @@ python eval/eval_retrieval.py --mode hybrid             # comparer avec la reche
 python eval/eval_generation.py --llm qwen2.5:7b --label ma-version
 python eval/eval_generation.py --llm claude-opus-5-5 --label claude-opus   # nécessite la clé API
 python eval/show_problems.py eval/ma-version.md         # relire les réponses signalées
+python eval/eval_study.py --file "mon cours.pdf" --ranges 3-10 11-20 --label ma-version   # qualité des QCM
+python eval/eval_cards.py --file "mon cours.pdf" --ranges 3-10 11-20 --label ma-version   # qualité des cartes
 ```
 
-Les résultats sont ajoutés à `eval/results.csv` (recherche) et `eval/results_generation.csv` (génération).
+Les résultats sont ajoutés à `eval/results.csv` (recherche) `eval/results_generation.csv` (génération) et `eval/results_study.csv` (QCM) et `eval/results_cards.csv` (cartes).
 
 ## Structure
 
@@ -179,6 +185,8 @@ eval/
   eval_retrieval.py     métriques de recherche (Hit@k, MRR)
   eval_generation.py    métriques de génération, fichier de réponses à relire
   show_problems.py      affiche les réponses signalées
+  eval_study.py         contrôles automatiques des QCM générés (explication recopiée, bonne réponse trop longue, doublons, généralités hors cours)
+  eval_cards.py         contrôles automatiques des cartes mémoire (réponse dans la question, verso trop long, sans page)
 main.py           boucle de questions en ligne de commande
 rebuild_index.py  reconstruit l'index
 ```
@@ -191,5 +199,5 @@ rebuild_index.py  reconstruit l'index
 3. Ajouter un reranker (cross-encoder, par exemple `bge-reranker-v2-m3`) : la recherche hybride BM25 a été testée sans gain (v5).
 4. Étendre le corpus et ajouter des questions écrites par des étudiants.
 5. Mesurer la qualité des fiches et des examens (questions fidèles au cours, notes cohérentes avec celles d'un enseignant).
-6. Ajouter des cartes mémoire avec répétition espacée, à partir des fiches.
+6. Évaluer fiches, QCM et cartes avec un juge plus fort que des contrôles automatiques (relecture humaine ou modèle juge).
 7. Signer l'application Windows et fournir un installateur ; construire une version Mac.

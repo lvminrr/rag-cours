@@ -16,3 +16,8 @@ eval/gen_*.md
 build/
 dist/
 build_log.txt
+
+# QCM générés pour la mesure : ils reprennent le contenu des cours
+eval/*-qcm.md
+eval/*-cartes.md
+eval/fiches-cache.json

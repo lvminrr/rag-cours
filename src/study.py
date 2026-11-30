@@ -8,6 +8,8 @@ dans sa fenêtre de contexte, et la progression peut être affichée bloc par bl
 import json
 import random
 import re
+from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 
 import src.generation as gen
@@ -23,12 +25,18 @@ DIFFICULTIES = {
 
 # ---------- texte du cours ----------
 
+@lru_cache(maxsize=8)
+def _all_pages(path: str, mtime: float) -> list[dict]:
+    """Texte de toutes les pages, gardé en mémoire tant que le fichier ne change pas."""
+    return drop_animation_steps(extract_pages(Path(path)))
+
+
 def course_pages(filename: str, start: int | None = None, end: int | None = None) -> list[dict]:
     """Pages du cours (texte nettoyé, sans les étapes d'animation), entre start et end inclus."""
     path = COURS_DIR / Path(filename).name
     if not path.exists():
         raise ValueError("Ce cours n'existe plus.")
-    pages = drop_animation_steps(extract_pages(path))
+    pages = _all_pages(str(path), path.stat().st_mtime)
     pages = [p for p in pages if (start is None or p["page"] >= start) and (end is None or p["page"] <= end)]
     if not pages:
         raise ValueError("Aucun texte trouvé dans ces pages.")
@@ -56,6 +64,11 @@ def block_text(block: list[dict]) -> str:
 def page_span(block: list[dict]) -> str:
     a, b = block[0]["page"], block[-1]["page"]
     return f"p. {a}" if a == b else f"p. {a}–{b}"
+
+
+def count_blocks(filename: str, start=None, end=None) -> int:
+    """Nombre d'appels au modèle pour ces pages (sert à estimer la durée avant de lancer)."""
+    return len(blocks(course_pages(filename, start, end)))
 
 
 # ---------- appel du modèle et lecture du JSON ----------
@@ -102,6 +115,17 @@ Règles :
 - Garde seulement l'essentiel : 4 à 10 points par partie."""
 
 
+EMPTY_ITEM = re.compile(
+    r"^\s*[-*•]\s*(\*\*[^*]{1,40}\*\*\s*:?\s*)?"
+    r"((pas de|pas d'|aucune?|il n'y a pas de?)\s*(formule|point|élément|information|notion|piège)s?\b"
+    r"|non applicable|néant|rien à signaler|sans objet)", re.I)
+
+
+def clean_sheet(text: str) -> str:
+    """Retire les points vides que le modèle écrit parfois malgré la consigne (« Formule : pas de formule ici »)."""
+    return "\n".join(line for line in text.splitlines() if not EMPTY_ITEM.match(line))
+
+
 def make_sheet(filename: str, start=None, end=None, model=None, on_part=None) -> str:
     """Fiche de révision en Markdown, construite bloc par bloc."""
     parts = []
@@ -113,6 +137,7 @@ def make_sheet(filename: str, start=None, end=None, model=None, on_part=None) ->
                 "Rédige la partie de fiche de révision correspondant à ces pages, en suivant exactement le format demandé.")
         text = gen.call_llm([{"role": "system", "content": SHEET_SYSTEM}, {"role": "user", "content": user}],
                             model=model, max_tokens=3000).strip()
+        text = clean_sheet(text)
         if text and not text.lstrip().startswith("#"):
             text = f"### {page_span(block).capitalize()}\n{text}"
         parts.append(text)
@@ -121,17 +146,128 @@ def make_sheet(filename: str, start=None, end=None, model=None, on_part=None) ->
     return "\n\n".join(parts)
 
 
+# ---------- cartes mémoire ----------
+
+CARDS_SYSTEM = """Tu crées des cartes mémoire (recto / verso) à partir d'une fiche de révision.
+Règles :
+- Une carte = une seule idée à retenir, avec UNE réponse précise qu'on peut vérifier.
+- "recto" : une question courte qui vise un détail précis de la fiche (un mot-clé, une différence, une condition,
+  une formule). Le recto ne contient jamais la réponse ni ses mots principaux.
+- "verso" : la réponse complète mais courte (une phrase, ou la formule et le sens de ses lettres).
+- Utilise UNIQUEMENT le contenu de la fiche fournie, sans rien ajouter.
+- "page" : le numéro indiqué « (p. N) » à côté de l'élément d'où vient la carte.
+- Ignore les éléments vides ou sans contenu (« pas de formule ici »).
+- Rédige en français (garde les termes techniques du cours).
+Exemples sur un autre cours (à ne pas recopier) :
+- MAUVAIS : {"recto": "Qu'est-ce que la photosynthèse ?", "verso": "Un processus des plantes."} (vague, réponse incomplète)
+- BON : {"recto": "Pendant la photosynthèse, quelle énergie la plante transforme-t-elle, et en quoi ?", "verso": "L'énergie lumineuse, en énergie chimique stockée dans le glucose.", "page": 4}
+- MAUVAIS : {"recto": "Comment la cellule utilise-t-elle la mitochondrie ?", "verso": "Pour l'énergie."} (vague)
+- BON : {"recto": "Dans quel organite a lieu la respiration cellulaire ?", "verso": "Dans la mitochondrie.", "page": 5}
+Réponds UNIQUEMENT avec ce JSON :
+{"cartes": [{"recto": "...", "verso": "...", "page": 12}]}"""
+
+CARDS_CHARS = 4000  # une fiche entière tient le plus souvent en un ou deux appels
+_STOP = set("le la les un une des de du d l à au aux en et ou est sont qui que quoi dans par pour sur avec ce cette ces se "
+            "sa son ses il elle on ne pas plus quel quelle quels quelles comment pourquoi oui non".split())
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.lower()) if w not in _STOP and len(w) > 2}
+
+
+def _useless_card(front: str, back: str) -> bool:
+    """Carte qui ne fait rien retenir : la réponse est déjà dans la question, ou c'est un simple oui / non."""
+    answer = _content_words(back)
+    if _norm(back).split()[:1] in (["oui"], ["non"]) and len(back.split()) <= 5:
+        return True
+    return bool(answer) and len(answer & _content_words(front)) / len(answer) > 0.7
+
+
+def make_cards(markdown: str, model=None, on_progress=None) -> list[dict]:
+    """Cartes mémoire tirées d'une fiche : la fiche est déjà courte et fidèle au cours, d'où un appel rapide."""
+    parts = [p.strip() for p in re.split(r"\n(?=#{2,4} )", markdown) if p.strip()]
+    chunks, current = [], ""
+    for part in parts:  # on regroupe les parties de la fiche en morceaux de taille raisonnable
+        if current and len(current) + len(part) > CARDS_CHARS:
+            chunks.append(current)
+            current = ""
+        current = f"{current}\n\n{part}".strip()
+    if current:
+        chunks.append(current)
+    cards = []
+    for i, chunk in enumerate(chunks):
+        if on_progress:
+            on_progress(i, len(chunks))
+        bullets = len(re.findall(r"^\s*[-*•]\s", chunk, re.M))
+        user = f"Fiche de révision :\n\n{chunk}\n\nCrée environ {max(3, min(bullets, 15))} cartes mémoire."
+        data = ask_json(CARDS_SYSTEM, user, model, max_tokens=2500)
+        items = data.get("cartes", data) if isinstance(data, dict) else data
+        for c in items if isinstance(items, list) else []:
+            if not isinstance(c, dict):
+                continue
+            front, back = str(c.get("recto", "")).strip(), str(c.get("verso", "")).strip()
+            if not front or not back or _norm(front) == _norm(back) or _too_close(front, [{"question": x["front"]} for x in cards]):
+                continue  # carte vide, recto = verso, ou carte déjà faite
+            if _useless_card(front, back):
+                continue  # réponse déjà dans la question, ou simple « oui » / « non »
+            try:
+                page = int(c.get("page"))
+            except (TypeError, ValueError):
+                page = None
+            cards.append({"front": front, "back": back, "page": page if page and page > 0 else None})
+    if on_progress:
+        on_progress(len(chunks), len(chunks))
+    if not cards:
+        raise ValueError("Je n'ai pas réussi à créer de cartes à partir de cette fiche. Réessaie.")
+    return cards
+
+
 # ---------- QCM ----------
 
-QCM_SYSTEM = """Tu crées des QCM d'entraînement à partir d'un cours. Règles :
+QCM_SYSTEM = """Tu crées des QCM d'entraînement à partir d'un cours, comme un bon professeur. Règles :
 - Chaque question porte sur une information présente dans le texte du cours fourni, et uniquement celui-ci.
-- 4 propositions par question, une seule bonne réponse ; les mauvaises réponses doivent être plausibles.
+- Chaque question porte sur une notion DIFFÉRENTE : jamais deux questions sur la même idée.
+- 4 propositions, une seule bonne. Les 3 mauvaises sont des erreurs qu'un élève pourrait vraiment faire :
+  confondre avec une autre notion du même cours, inverser deux termes, appliquer une règle au mauvais cas.
+  Jamais de proposition absurde ou hors sujet, jamais « aucune » ou « toutes les réponses ».
+- Les 4 propositions ont la même forme et une longueur proche : la bonne ne doit pas se repérer à sa longueur.
+- "explication" : explique POURQUOI la bonne réponse est juste avec l'argument du cours, puis pourquoi
+  le piège le plus tentant est faux, seulement avec ce que dit le cours (si le cours n'en dit rien, n'en parle pas).
+  Ne recopie pas la bonne proposition. N'écris jamais de généralité qui n'est pas dans le cours (« souvent », « en général »).
 - Rédige en français (garde les termes techniques du cours).
-- "explication" : pourquoi la bonne réponse est juste, en une ou deux phrases tirées du cours.
 - "page" : le numéro de la page du cours où se trouve la réponse.
+Exemple de question bien faite (sur un autre cours) :
+{"question": "Quel organite produit l'essentiel de l'énergie de la cellule ?",
+ "choix": ["La mitochondrie", "Le ribosome", "L'appareil de Golgi", "Le noyau"], "bonne": 0,
+ "explication": "Le cours situe la respiration cellulaire, qui fournit l'énergie, dans la mitochondrie. Le ribosome est un piège fréquent : il fabrique les protéines, pas l'énergie.",
+ "page": 4}
 Réponds UNIQUEMENT avec ce JSON :
 {"questions": [{"question": "...", "choix": ["...", "...", "...", "..."], "bonne": 0, "explication": "...", "page": 12}]}
 ("bonne" est l'indice de la bonne proposition, de 0 à 3)"""
+
+
+GENERALITY = re.compile(r"\b(souvent|en général|généralement|dans la pratique|habituellement|typiquement"
+                        r"|il est courant|couramment|en réalité)\b", re.I)
+
+
+def course_only(explanation: str) -> str:
+    """Retire les phrases de généralités (« il en faut souvent beaucoup ») que le modèle ajoute de lui-même.
+
+    On garde toujours la première phrase : c'est elle qui donne l'argument du cours.
+    """
+    sentences = re.split(r"(?<=[.!?])\s+", explanation.strip())
+    kept = sentences[:1] + [x for x in sentences[1:] if not GENERALITY.search(x)]
+    return " ".join(kept)
+
+
+def _norm(text: str) -> str:
+    return " ".join(re.sub(r"[^\w ]+", " ", text.lower()).split())
+
+
+def _too_close(question: str, others: list[dict]) -> bool:
+    """Vrai si la question reprend presque mot pour mot une question déjà posée."""
+    q = _norm(question)
+    return any(SequenceMatcher(None, q, _norm(o["question"])).ratio() > 0.72 for o in others)
 
 
 def _pick_blocks(groups: list, count: int) -> list[tuple[list[dict], int]]:
@@ -151,7 +287,7 @@ def make_qcm(filename: str, count=10, difficulty="moyen", start=None, end=None, 
     questions = []
     for i, (block, n) in enumerate(plan, start=1):
         if on_progress:
-            on_progress(i - 1, len(plan))
+            on_progress(i - 1, len(plan), questions)
         user = (f"Texte du cours ({page_span(block)}) :\n\n{block_text(block)}\n\n"
                 f"Crée exactement {n} question(s) de QCM, de niveau {difficulty} : {DIFFICULTIES[difficulty]}.")
         data = ask_json(QCM_SYSTEM, user, model)
@@ -164,17 +300,19 @@ def make_qcm(filename: str, count=10, difficulty="moyen", start=None, end=None, 
                 continue
             if len(choices) != 4 or not 0 <= good < 4 or not str(q.get("question", "")).strip():
                 continue  # question mal formée : on l'écarte plutôt que d'afficher n'importe quoi
+            if len({_norm(c) for c in choices}) < 4 or _too_close(q["question"], questions):
+                continue  # propositions en double, ou question déjà posée
             order = list(range(4))
             random.shuffle(order)  # les modèles mettent souvent la bonne réponse en premier
             questions.append({
                 "question": q["question"].strip(),
                 "choices": [choices[j] for j in order],
                 "answer": order.index(good),
-                "explanation": str(q.get("explication", "")).strip(),
+                "explanation": course_only(str(q.get("explication", ""))),
                 "page": clamp_page(q.get("page"), block),
             })
-    if on_progress:
-        on_progress(len(plan), len(plan))
+        if on_progress:
+            on_progress(i, len(plan), questions)   # l'élève peut commencer avec les premières questions
     if not questions:
         raise ValueError("Je n'ai pas réussi à créer de questions à partir de ces pages. Essaie d'autres pages.")
     return questions
@@ -199,7 +337,7 @@ def make_homework(filename: str, count=4, difficulty="moyen", start=None, end=No
     questions = []
     for i, (block, n) in enumerate(plan, start=1):
         if on_progress:
-            on_progress(i - 1, len(plan))
+            on_progress(i - 1, len(plan), questions)
         user = (f"Texte du cours ({page_span(block)}) :\n\n{block_text(block)}\n\n"
                 f"Crée exactement {n} question(s) de devoir, de niveau {difficulty} : {DIFFICULTIES[difficulty]}.")
         data = ask_json(HOMEWORK_SYSTEM, user, model)
@@ -218,8 +356,8 @@ def make_homework(filename: str, count=4, difficulty="moyen", start=None, end=No
                 "criteria": [str(c).strip() for c in q.get("criteres", []) if str(c).strip()][:4],
                 "page": clamp_page(q.get("page"), block),
             })
-    if on_progress:
-        on_progress(len(plan), len(plan))
+        if on_progress:
+            on_progress(i, len(plan), questions)
     if not questions:
         raise ValueError("Je n'ai pas réussi à créer de devoir à partir de ces pages. Essaie d'autres pages.")
     return questions
@@ -231,7 +369,9 @@ Pour chaque critère de la liste, dis s'il est rempli par la réponse de l'élè
 - "partiel" : l'idée est présente mais incomplète ou imprécise ;
 - "non" : l'idée est absente ou fausse.
 Juge uniquement les critères donnés, dans le même ordre, sans en ajouter.
-"commentaire" : 1 à 3 phrases en tutoyant : ce qui est juste, puis ce qui manque ou est faux.
+"commentaire" : 1 à 3 phrases adressées directement à l'élève, en le tutoyant (« tu as… », « il te manque… ») :
+ce qui est juste, puis ce qui manque ou est faux. Jamais « l'élève » ni de phrase impersonnelle.
+Exemple de commentaire : "Tu as bien expliqué l'idée principale. Il te manque l'exemple du cours et la différence avec la notion voisine."
 Réponds UNIQUEMENT avec ce JSON :
 {"criteres": ["oui", "partiel", "non"], "commentaire": "..."}"""
 

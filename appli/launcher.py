@@ -59,29 +59,68 @@ def wait_until_up(url: str, timeout: float = 120) -> bool:
     return False
 
 
-def main():
-    import uvicorn
-    from appli.server import app
+WINDOW_SILENCE = 150  # secondes sans signe de vie : une fenêtre réduite n'envoie parfois qu'un signe par minute
 
-    port = free_port()
-    url = f"http://127.0.0.1:{port}"
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
-    if not wait_until_up(url):
-        sys.exit("Le serveur local n'a pas démarré.")
 
+def instance_file() -> Path:
+    """Adresse de l'application déjà ouverte (une seule à la fois par dossier de données)."""
+    return Path(os.environ.get("RAG_DATA_DIR") or user_dir) / "instance.txt"
+
+
+def running_instance() -> str | None:
+    try:
+        url = instance_file().read_text(encoding="utf-8").strip()
+        urllib.request.urlopen(url + "/api/ping", timeout=2)
+        return url
+    except Exception:
+        return None
+
+
+def open_window(url: str) -> subprocess.Popen | None:
     edge = find_edge()
     if not edge:
         webbrowser.open(url)  # pas d'Edge : on ouvre le navigateur par défaut
-        while True:
-            time.sleep(3600)
-
-    profile = user_dir / "fenetre"  # profil Edge dédié : la fenêtre a son propre processus
-    window = subprocess.Popen([
+        return None
+    profile = user_dir / "fenetre"  # profil Edge dédié, pour une fenêtre d'application sans barre d'adresse
+    return subprocess.Popen([
         edge, f"--app={url}", f"--user-data-dir={profile}", "--window-size=1280,860",
         "--no-first-run", "--no-default-browser-check", "--disable-features=Translate",
     ])
-    window.wait()  # l'application se ferme avec sa fenêtre
+
+
+def main():
+    # Déjà ouverte (double-clic de trop, ou fenêtre restée ouverte) : on rouvre simplement sa fenêtre,
+    # plutôt que de lancer une seconde copie qui se disputerait l'index des cours.
+    existing = running_instance()
+    if existing:
+        open_window(existing)
+        return
+
+    import uvicorn
+    from appli import server as srv
+
+    port = free_port()
+    url = f"http://127.0.0.1:{port}"
+    server = uvicorn.Server(uvicorn.Config(srv.app, host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    if not wait_until_up(url):
+        sys.exit("Le serveur local n'a pas démarré.")
+    instance_file().parent.mkdir(parents=True, exist_ok=True)
+    instance_file().write_text(url, encoding="utf-8")
+
+    srv.touch()
+    window = open_window(url)
+    if window:
+        window.wait()
+    # Edge peut rendre la main tout de suite (il ouvre la fenêtre dans un Edge déjà lancé) : on ne se fie
+    # donc pas au processus, mais aux signes de vie que la fenêtre envoie toutes les 5 secondes.
+    while srv.seconds_since_ping() < WINDOW_SILENCE and not srv.window_closed(8):
+        time.sleep(2)
+    try:
+        if instance_file().read_text(encoding="utf-8").strip() == url:
+            instance_file().unlink()
+    except OSError:
+        pass
     server.should_exit = True
 
 
