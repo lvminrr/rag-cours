@@ -1,3 +1,4 @@
+import argparse
 import re
 from pathlib import Path
 
@@ -14,6 +15,11 @@ if not Path(DB_DIR).exists():
     build_index(chunks)
     print("Index créé.\n")
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--llm", default=None,
+                    help="modèle de réponse : un modèle Ollama (qwen2.5:7b) ou Claude (claude-opus-5-5)")
+args = parser.parse_args()
+
 print("Pose une question sur tes cours (tape 'q' pour quitter).")
 while True:
     question = input("\n> ").strip()
@@ -25,7 +31,14 @@ while True:
     if not clean:
         continue
 
-    result = answer(question)
+    try:
+        result = answer(question, model=args.llm)
+    except ConnectionError:
+        print("Ollama ne répond pas : lance l'application Ollama (ou `ollama serve`) puis réessaie.")
+        continue
+    except Exception as e:  # clé API absente ou invalide, quota...
+        print(f"Erreur du modèle de réponse : {e}")
+        continue
     print("\n" + result["answer"])
 
     if result["cited"]:

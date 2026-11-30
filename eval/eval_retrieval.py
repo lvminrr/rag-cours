@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.retrieval import MODEL_KEY, search  # noqa: E402
+from src.retrieval import MODEL_KEY, SEARCH_MODE, search  # noqa: E402
 
 QUESTIONS_FILE = ROOT / "eval" / "questions.json"
 RESULTS_FILE = ROOT / "eval" / "results.csv"
@@ -24,7 +24,12 @@ def main():
         "--label", default=None,
         help="nom de la version (ex. v3-e5-base) : ajoute une ligne à eval/results.csv",
     )
+    parser.add_argument(
+        "--mode", choices=["dense", "hybrid"], default=None,
+        help="type de recherche (par défaut : SEARCH_MODE de src/retrieval.py)",
+    )
     args = parser.parse_args()
+    mode = args.mode or SEARCH_MODE
 
     questions = json.loads(QUESTIONS_FILE.read_text(encoding="utf-8"))
     questions = [q for q in questions if q["answerable"]]
@@ -41,7 +46,7 @@ def main():
     misses = []
 
     for q in questions:
-        hits = search(q["question"], k=K)
+        hits = search(q["question"], k=K, mode=mode)
         rank = None
         for i, hit in enumerate(hits, start=1):
             m = hit["metadata"]
@@ -59,7 +64,7 @@ def main():
             misses.append((q, hits))
 
     mrr = sum(reciprocal_ranks) / n
-    print(f"Lot : {args.split} | Modèle : {MODEL_KEY} | Questions évaluées : {n}")
+    print(f"Lot : {args.split} | Modèle : {MODEL_KEY} | Recherche : {mode} | Questions évaluées : {n}")
     print(f"Hit@1 : {hit_at_1 / n:.0%}")
     print(f"Hit@{K} : {hit_at_k / n:.0%}")
     print(f"MRR   : {mrr:.3f}")
@@ -79,10 +84,10 @@ def main():
         with RESULTS_FILE.open("a", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             if new_file:
-                writer.writerow(["label", "model", "split", "n", f"hit@1", f"hit@{K}", "mrr"])
+                writer.writerow(["label", "model", "split", "n", f"hit@1", f"hit@{K}", "mrr", "mode"])
             writer.writerow([
                 args.label, MODEL_KEY, args.split, n,
-                f"{hit_at_1 / n:.3f}", f"{hit_at_k / n:.3f}", f"{mrr:.3f}",
+                f"{hit_at_1 / n:.3f}", f"{hit_at_k / n:.3f}", f"{mrr:.3f}", mode,
             ])
         print(f"\nRésultat ajouté à {RESULTS_FILE.name} (label : {args.label})")
 

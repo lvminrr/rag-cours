@@ -4,3 +4,5 @@ chromadb
 python-dotenv
 tqdm
 ollama
+streamlit
+anthropic

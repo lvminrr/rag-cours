@@ -1,10 +1,19 @@
+import os
 import re
 
 import ollama
+from dotenv import load_dotenv
 
 from src.retrieval import search
 
+load_dotenv()  # lit ANTHROPIC_API_KEY dans le fichier .env (ignoré par git)
+
+# Un nom qui commence par "claude" passe par l'API Anthropic, tout autre nom par Ollama.
 MODEL = "qwen2.5:3b"
+CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+# Effort de réflexion de Claude : "low" suffit pour des réponses courtes à partir
+# d'extraits fournis et garde des réponses rapides ; "medium" ou "high" pour comparer.
+CLAUDE_EFFORT = "low"
 NO_ANSWER = "Je ne trouve pas cette information dans les cours."
 
 SYSTEM_PROMPT = f"""Tu es un assistant de révision. Tu réponds à la question \
@@ -48,14 +57,73 @@ def build_user_message(question: str, hits: list[dict]) -> str:
     )
 
 
-def call_llm(messages: list[dict]) -> str:
-    """Appelle le LLM. C'est la SEULE fonction à changer pour passer à une API."""
-    response = ollama.chat(
-        model=MODEL,
-        messages=messages,
-        options={"temperature": 0.1},
+def build_messages(question: str, hits: list[dict]) -> list[dict]:
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": build_user_message(question, hits)},
+    ]
+
+
+# ---------- choix du fournisseur ----------
+
+def is_claude(model: str) -> bool:
+    return model.startswith("claude")
+
+
+def claude_available() -> bool:
+    """Vrai si une clé API Anthropic est configurée (variable d'environnement ou .env)."""
+    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+
+_claude_client = None
+
+
+def get_claude_client():
+    global _claude_client
+    if _claude_client is None:
+        import anthropic  # importé seulement si on utilise Claude
+        _claude_client = anthropic.Anthropic()
+    return _claude_client
+
+
+def _claude_stream(messages: list[dict], model: str):
+    """Ouvre un flux de réponse Claude. Le prompt système passe dans `system`,
+    pas dans la liste des messages. Pas de `temperature` : les modèles Claude
+    récents la refusent. En cas de refus de sécurité, l'API relance la même
+    requête sur un modèle de secours (`fallbacks`)."""
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    return get_claude_client().beta.messages.stream(
+        model=model,
+        max_tokens=4000,
+        system=system,
+        messages=[m for m in messages if m["role"] != "system"],
+        output_config={"effort": CLAUDE_EFFORT},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
     )
-    return response["message"]["content"]
+
+
+# ---------- appel du LLM ----------
+
+def call_llm(messages: list[dict], model: str | None = None) -> str:
+    """Appelle le LLM (Ollama en local ou Claude par API) et renvoie la réponse complète."""
+    return "".join(stream_llm(messages, model))
+
+
+def stream_llm(messages: list[dict], model: str | None = None):
+    """Renvoie la réponse morceau par morceau, quel que soit le fournisseur."""
+    model = model or MODEL
+    if is_claude(model):
+        with _claude_stream(messages, model) as stream:
+            yield from stream.text_stream
+            final = stream.get_final_message()
+        if final.stop_reason == "refusal":
+            yield NO_ANSWER
+        return
+    for part in ollama.chat(
+        model=model, messages=messages, stream=True, options={"temperature": 0.1}
+    ):
+        yield part["message"]["content"]
 
 
 def extract_cited(text: str, hits: list[dict]) -> list[dict]:
@@ -64,14 +132,10 @@ def extract_cited(text: str, hits: list[dict]) -> list[dict]:
     return [hits[n - 1] for n in numbers if 1 <= n <= len(hits)]
 
 
-def answer(question: str, k: int = 4) -> dict:
+def answer(question: str, k: int = 4, model: str | None = None) -> dict:
     """Pipeline complet : recherche des passages puis génération de la réponse."""
     hits = search(question, k=k)
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": build_user_message(question, hits)},
-    ]
-    text = call_llm(messages)
+    text = call_llm(build_messages(question, hits), model=model)
     return {
         "answer": text,
         "sources": hits,                       # tous les passages récupérés

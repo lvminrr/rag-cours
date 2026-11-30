@@ -1,4 +1,3 @@
-import re
 import time
 from pathlib import Path
 
@@ -8,7 +7,7 @@ import pymupdf
 import streamlit as st
 
 import src.generation as gen
-from src.retrieval import COLLECTION, DB_DIR, MODEL_KEY, search
+from src.retrieval import COLLECTION, DB_DIR, MODEL_KEY, SEARCH_MODE, search
 
 ROOT = Path(__file__).resolve().parent
 COURS_DIR = ROOT / "data" / "cours"
@@ -27,13 +26,14 @@ def index_ready() -> bool:
         return False
 
 
-def installed_models() -> list[str]:
-    """Liste les modèles Ollama installés (sans les modèles d'embeddings)."""
+def installed_models() -> list[str] | None:
+    """Liste les modèles Ollama installés (sans les modèles d'embeddings),
+    ou None si Ollama ne répond pas."""
     try:
         names = [m.get("model") or m.get("name") for m in ollama.list()["models"]]
-        names = [n for n in names if n and "embed" not in n]
     except Exception:
-        names = []
+        return None
+    names = [n for n in names if n and "embed" not in n]
     return names or ["qwen2.5:3b", "qwen2.5:7b"]
 
 
@@ -45,11 +45,6 @@ def slide_image(source: str, page: int):
         return None
     with pymupdf.open(path) as doc:
         return doc[page - 1].get_pixmap(dpi=110).tobytes("png")
-
-
-def cited_numbers(text: str, n_hits: int) -> list[int]:
-    """Numéros [1], [2]... cités dans la réponse du modèle."""
-    return sorted({int(n) for n in re.findall(r"\[(\d+)\]", text) if 1 <= int(n) <= n_hits})
 
 
 def show_sources(hits: list[dict], cited: list[int], show_images: bool):
@@ -81,15 +76,30 @@ def render_item(item: dict, show_images: bool):
 # ---------- barre latérale ----------
 
 st.sidebar.header("Réglages")
-models = installed_models()
+local_models = installed_models() or []
+api_models = gen.CLAUDE_MODELS if gen.claude_available() else []
+models = local_models + api_models
+if not models:
+    st.error(
+        "Aucun modèle disponible : lance Ollama (`ollama serve`) ou ajoute "
+        "`ANTHROPIC_API_KEY=...` dans un fichier `.env`, puis recharge la page."
+    )
+    st.stop()
 default_index = models.index(gen.MODEL) if gen.MODEL in models else 0
-model = st.sidebar.selectbox("Modèle de réponse (Ollama)", models, index=default_index)
+model = st.sidebar.selectbox(
+    "Modèle de réponse", models, index=default_index,
+    format_func=lambda m: f"{m} (API Claude)" if gen.is_claude(m) else f"{m} (Ollama, local)",
+)
+if not api_models:
+    st.sidebar.caption("Pour utiliser Claude, ajoute `ANTHROPIC_API_KEY=...` dans le fichier `.env`.")
+elif gen.is_claude(model):
+    st.sidebar.caption("Avec Claude, les extraits de cours sont envoyés à l'API Anthropic (payant).")
 k = st.sidebar.slider("Nombre de slides données au modèle", 2, 6, 4)
 show_images = st.sidebar.checkbox("Afficher les slides sources en image", value=True)
 if st.sidebar.button("Vider la conversation"):
     st.session_state.history = []
 st.sidebar.caption(
-    f"Embeddings : {MODEL_KEY}. Le modèle 7B est plus fiable mais plus lent "
+    f"Embeddings : {MODEL_KEY} (recherche {SEARCH_MODE}). En local, le 7B est plus fiable mais plus lent "
     "(20 à 40 s par réponse sur CPU) ; le 3B est plus rapide mais refuse parfois à tort."
 )
 
@@ -122,21 +132,14 @@ if question:
         with st.spinner("Recherche des slides pertinentes..."):
             hits = search(question, k=k)
 
-        messages = [
-            {"role": "system", "content": gen.SYSTEM_PROMPT},
-            {"role": "user", "content": gen.build_user_message(question, hits)},
-        ]
-
-        def token_stream():
-            for part in ollama.chat(
-                model=model, messages=messages, stream=True, options={"temperature": 0.1}
-            ):
-                yield part["message"]["content"]
-
         # Le premier appel est plus lent : Ollama charge le modèle en mémoire.
-        answer_text = st.write_stream(token_stream())
+        try:
+            answer_text = st.write_stream(gen.stream_llm(gen.build_messages(question, hits), model=model))
+        except Exception as e:  # Ollama arrêté, clé API invalide, quota dépassé...
+            st.error(f"Le modèle {model} n'a pas pu répondre : {e}")
+            st.stop()
         seconds = time.time() - t0
-        cited = cited_numbers(answer_text, len(hits))
+        cited = [hits.index(h) + 1 for h in gen.extract_cited(answer_text, hits)]
         st.caption(f"{model} · {seconds:.0f} s")
         show_sources(hits, cited, show_images)
 

@@ -20,12 +20,12 @@ PDF de cours
 Index vectoriel (ChromaDB, similarité cosinus)
    |  recherche des 4 slides les plus proches de la question
    v
-LLM local (Ollama : qwen2.5:3b ou 7b), prompt avec extraits numérotés [1], [2]...
+LLM local (Ollama : qwen2.5:3b ou 7b) ou Claude par API, prompt avec extraits numérotés [1], [2]...
    v
 Réponse + citations, ou refus "Je ne trouve pas cette information dans les cours."
 ```
 
-Le LLM est appelé par une seule fonction (`call_llm` dans `src/generation.py`), ce qui permet de le remplacer par une API sans toucher au reste.
+Le LLM est appelé par `call_llm` et `stream_llm` dans `src/generation.py` : un nom de modèle qui commence par `claude` passe par l'API Anthropic, tout autre nom par Ollama. Le reste du pipeline ne change pas.
 
 ## Résultats
 
@@ -42,6 +42,10 @@ Jeu de 24 questions de développement (lot `dev`), puis 12 questions de test (lo
 | v3 | v2 + `multilingual-e5-base` | 54 % | 83 % | 0,660 |
 | **v4** | v2 + `bge-m3` | **71 %** | **96 %** | **0,802** |
 | v4, lot `test` | même configuration, 12 questions jamais utilisées pour les réglages | 83 % | 100 % | 0,903 |
+| v5 | v4 + recherche hybride BM25, fusion RRF (poids égaux) | 67 % | 88 % | 0,740 |
+| v5b | v5 avec un poids de 0,3 pour BM25 | 71 % | 92 % | 0,785 |
+
+La recherche hybride n'a pas amélioré les résultats : elle reste disponible (`SEARCH_MODE = "hybrid"` dans `src/retrieval.py`, ou `--mode hybrid` dans `eval_retrieval.py`) mais n'est pas activée par défaut.
 
 ### Génération : que fait le LLM des slides retrouvées ?
 
@@ -61,6 +65,7 @@ Le prompt v5 demande de refuser seulement si aucun extrait ne traite du sujet, p
 - **Un bug de données cachait des mots-clés.** Les PDF (générés par LaTeX) remplacent les ligatures « fi », « ff » et les guillemets par des caractères de contrôle invisibles : « signification » devenait « signicance ». La réparation (`CHAR_FIXES` dans `src/ingestion.py`) a permis de retrouver la slide sur le seuil α.
 - **Le petit LLM échoue sur le refus, pas sur la recherche.** Avec `qwen2.5:3b`, le modèle a refusé de répondre trois fois alors que la bonne slide était dans ses extraits, parfois en première position. Le modèle 7B supprime ces refus.
 - **Une citation ne garantit pas la fidélité.** Sur une question proche du cours mais absente des slides (écart-type d'une différence de deux moyennes), le 3B a écrit une formule de sa mémoire en citant une slide voisine. Ce cas montre qu'il faut mesurer la fidélité (voir les pistes).
+- **La recherche lexicale (BM25) n'aide pas ici.** Plusieurs questions sont en anglais alors que les slides sont en français, et beaucoup de slides contiennent surtout des formules : BM25 fait remonter des slides qui partagent des mots fréquents (« échantillon », « moyenne ») et dégrade le classement de `bge-m3`, même avec un poids réduit.
 - **Un score de développement n'est pas un score final.** Le lot `test` est resté fermé jusqu'à la fin, et la recherche y obtient un résultat cohérent avec le lot `dev`.
 
 ## Jeu d'évaluation
@@ -95,7 +100,7 @@ Le fichier complet n'est pas publié : ses réponses de référence reprennent l
 
 ## Installation et utilisation
 
-Prérequis : Python 3.11 ou plus, [Ollama](https://ollama.com/download).
+Prérequis : Python 3.11 ou plus, et [Ollama](https://ollama.com/download) ou une clé API Anthropic.
 
 ```
 python -m venv .venv
@@ -108,7 +113,22 @@ ollama pull qwen2.5:7b          # ou qwen2.5:3b, plus rapide
 2. Construire l'index : `python rebuild_index.py` (le modèle `bge-m3`, environ 2 Go, est téléchargé au premier lancement).
 3. Poser des questions : `python main.py`.
 
-Pour changer de modèle d'embeddings, modifier `MODEL_KEY` dans `src/retrieval.py` puis reconstruire l'index. Pour changer de LLM, modifier `MODEL` dans `src/generation.py`.
+Pour changer de modèle d'embeddings, modifier `MODEL_KEY` dans `src/retrieval.py` puis reconstruire l'index. Pour changer de LLM, modifier `MODEL` dans `src/generation.py`, ou passer `--llm` (`python main.py --llm qwen2.5:7b`).
+
+### Utiliser Claude au lieu d'un modèle local
+
+Sans GPU, les modèles locaux sont lents. L'application peut aussi utiliser Claude par l'API Anthropic :
+
+1. Créer une clé sur [console.anthropic.com](https://console.anthropic.com/) (service payant, facturé à l'usage).
+2. Créer un fichier `.env` à la racine du projet (il est ignoré par git) :
+   ```
+   ANTHROPIC_API_KEY=sk-ant-...
+   ```
+3. Choisir un modèle `claude-...` dans la barre latérale de l'application, ou `python main.py --llm claude-opus-5-5`.
+
+Les modèles proposés sont `claude-opus-5-5` (le plus fiable), `claude-sonnet-5-5` et `claude-haiku-5-5` (le plus rapide et le moins cher). L'effort de réflexion est réglé sur `low` (`CLAUDE_EFFORT` dans `src/generation.py`), suffisant pour des réponses courtes à partir d'extraits. En cas de refus de sécurité, l'API relance la requête sur un modèle de secours (`fallbacks="default"`).
+
+**Attention :** avec Claude, la question et les extraits de cours retrouvés sont envoyés à l'API Anthropic. Ollama reste l'option entièrement locale.
 
 ### Application web
 
@@ -123,7 +143,9 @@ L'interface permet de choisir le modèle Ollama et le nombre de slides données 
 ```
 python eval/eval_retrieval.py --label ma-version        # recherche, lot dev
 python eval/eval_retrieval.py --split test              # lot test (à utiliser une seule fois)
+python eval/eval_retrieval.py --mode hybrid             # comparer avec la recherche hybride BM25
 python eval/eval_generation.py --llm qwen2.5:7b --label ma-version
+python eval/eval_generation.py --llm claude-opus-5-5 --label claude-opus   # nécessite la clé API
 python eval/show_problems.py eval/ma-version.md         # relire les réponses signalées
 ```
 
@@ -145,10 +167,11 @@ main.py           boucle de questions en ligne de commande
 rebuild_index.py  reconstruit l'index
 ```
 
+
 ## Pistes d'amélioration
 
 1. Évaluer la **fidélité** et l'exactitude des réponses avec un modèle juge plus fort (RAGAS avec une API).
-2. Comparer avec un LLM via API, pour mesurer l'écart avec les modèles locaux.
-3. Ajouter un reranker ou une recherche hybride (BM25), surtout pour les slides faites surtout de chiffres.
+2. Mesurer Claude sur le jeu d'évaluation (`eval_generation.py --llm claude-opus-5-5`) pour comparer avec les modèles locaux.
+3. Ajouter un reranker (cross-encoder, par exemple `bge-reranker-v2-m3`) : la recherche hybride BM25 a été testée sans gain (v5).
 4. Étendre le corpus et ajouter des questions écrites par des étudiants.
-5. Conteneurisation (Docker) et déploiement de l'application.streamlit run app.py
+5. Conteneurisation (Docker) et déploiement de l'application.

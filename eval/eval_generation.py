@@ -36,7 +36,7 @@ def main():
     parser.add_argument("--only", default=None,
                         help="ids séparés par des virgules (ex. S12,T14) : essai rapide sur ces questions")
     parser.add_argument("--llm", default=None,
-                        help="modèle Ollama à utiliser (ex. qwen2.5:7b) ; sinon celui de generation.py")
+                        help="modèle Ollama (ex. qwen2.5:7b) ou Claude (ex. claude-opus-5-5) ; sinon celui de generation.py")
     parser.add_argument("--label", default=None, help="nom de la version, utilisé pour les fichiers de résultats")
     args = parser.parse_args()
 
