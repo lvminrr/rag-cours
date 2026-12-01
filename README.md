@@ -1,4 +1,4 @@
-# RAG Cours : un assistant de révision avec citations, évalué par des mesures
+# GetMyDegree : un assistant de révision avec citations, évalué par des mesures
 
 Assistant de questions-réponses sur des supports de cours (PDF de slides). Il répond en français ou en anglais, **cite la slide source** (fichier et page) et **refuse de répondre** quand l'information n'est pas dans les cours.
 
@@ -102,7 +102,7 @@ Le fichier complet n'est pas publié : ses réponses de référence reprennent l
 
 Une application à télécharger, pensée pour quelqu'un qui ne connaît rien à l'IA : on y ajoute ses cours en PDF (glisser-déposer), on pose ses questions, et chaque réponse renvoie à la page du cours, qu'on peut ouvrir d'un clic. Aucun jargon à l'écran : on choisit entre le **mode privé** (gratuit, tout reste sur l'ordinateur) et le **mode en ligne** (rapide, payant).
 
-**Pour la partager :** construire l'archive (voir plus bas), puis envoyer `dist/Assistant-de-revision-windows.zip`. La personne décompresse le dossier et double-clique sur `Assistant de revision.exe`. Le fichier `LISEZ-MOI.txt` du dossier explique la suite :
+**Pour la partager :** construire l'archive (voir plus bas), puis envoyer `dist/GetMyDegree-windows.zip`. La personne décompresse le dossier et double-clique sur `GetMyDegree.exe`. Le fichier `LISEZ-MOI.txt` du dossier explique la suite :
 
 - à la première ouverture, l'application télécharge l'outil qui lit les cours (`bge-m3`, environ 2,3 Go, une seule fois) avec une barre de progression ;
 - **mode privé** : l'application guide l'installation du logiciel gratuit [Ollama](https://ollama.com/download), le démarre si besoin, puis installe l'assistant (version complète 4,7 Go ou légère 1,9 Go) d'un clic ;
@@ -118,7 +118,7 @@ L'application a quatre onglets :
 
 Fiches et examens sont créés à partir du texte des pages choisies, jamais de la mémoire du modèle (`src/study.py`). Le cours est découpé en blocs de quelques pages pour tenir dans la fenêtre de contexte d'un petit modèle local ; en mode privé, compter environ une minute par bloc. La durée estimée (nombre de blocs × durée mesurée d'un appel) est affichée avant de lancer.
 
-Les cours, l'index, la clé et la mémoire de l'interface (fiches, résultats, erreurs à revoir, réglages, dans `memoire/`) de chaque utilisateur sont rangés dans `%APPDATA%\AssistantRevision`, pas dans le dossier de l'application. La mémoire ne peut pas rester dans le navigateur : le port local change à chaque lancement, et chaque port compte pour lui comme un site différent. Un cours retiré part dans une corbeille et peut être remis avec « Annuler ».
+Les cours, l'index, la clé et la mémoire de l'interface (fiches, résultats, erreurs à revoir, réglages, dans `memoire/`) de chaque utilisateur sont rangés dans `%APPDATA%\GetMyDegree`, pas dans le dossier de l'application. La mémoire ne peut pas rester dans le navigateur : le port local change à chaque lancement, et chaque port compte pour lui comme un site différent. Un cours retiré part dans une corbeille et peut être remis avec « Annuler ».
 
 Fermer la fenêtre ferme l'application ; un double-clic sur l'application déjà ouverte rouvre simplement sa fenêtre (une seule copie à la fois, pour ne pas abîmer l'index).
 
@@ -137,7 +137,7 @@ ollama pull qwen2.5:7b          # ou qwen2.5:3b, plus rapide
 
 - **Application** : `python -m appli.launcher` ouvre l'application dans sa propre fenêtre (Microsoft Edge en mode application). Pour travailler sur l'interface dans un navigateur : `python -m uvicorn appli.server:app --port 8765`, puis ouvrir http://127.0.0.1:8765.
 - **Ligne de commande** : `python main.py` (ou `python main.py --llm claude-opus-5-5`). Les PDF vont dans `data/cours/` ; `main.py` reconstruit l'index si les cours ont changé, `python rebuild_index.py` le fait à la demande.
-- **Construire l'application à partager** : `pip install pyinstaller`, puis `python packaging\build.py`. Résultat : `dist\Assistant de revision\` et l'archive `dist\Assistant-de-revision-windows.zip` (environ 1 Go, surtout PyTorch). Une version Mac devrait être construite sur un Mac.
+- **Construire l'application à partager** : `pip install pyinstaller`, puis `python packaging\build.py`. Résultat : `dist\GetMyDegree\` et l'archive `dist\GetMyDegree-windows.zip` (environ 1 Go, surtout PyTorch). Une version Mac devrait être construite sur un Mac.
 
 En développement, les données restent dans le projet (`data/cours`, `chroma_db`, `.env`) ; la variable `RAG_DATA_DIR` permet de les mettre ailleurs (c'est ce que fait l'application empaquetée).
 

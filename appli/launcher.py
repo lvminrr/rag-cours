@@ -1,6 +1,6 @@
 """Point d'entrée de l'application de bureau.
 
-1. choisit le dossier des données (dans l'application installée : %APPDATA%\\AssistantRevision) ;
+1. choisit le dossier des données (dans l'application installée : %APPDATA%\\GetMyDegree) ;
 2. démarre le serveur local sur un port libre de 127.0.0.1 ;
 3. ouvre l'interface dans une fenêtre d'application Microsoft Edge (sans barre d'adresse) ;
 4. arrête tout quand la fenêtre est fermée.
@@ -17,10 +17,19 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-APP_NAME = "AssistantRevision"
+APP_NAME = "GetMyDegree"
+OLD_APP_NAME = "AssistantRevision"  # nom des premières versions : on reprend leurs données
 FROZEN = getattr(sys, "frozen", False)  # vrai dans l'application empaquetée (.exe)
 
-user_dir = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
+appdata = Path(os.environ.get("APPDATA", Path.home()))
+user_dir = appdata / APP_NAME
+old_dir = appdata / OLD_APP_NAME
+if old_dir.exists() and not user_dir.exists():
+    try:
+        old_dir.rename(user_dir)  # cours, index, fiches, cartes et résultats suivent le nouveau nom
+    except OSError:
+        user_dir = old_dir        # dossier occupé (ancienne fenêtre ouverte) : on garde l'ancien cette fois
+
 if FROZEN:
     os.environ.setdefault("RAG_DATA_DIR", str(user_dir))  # doit précéder l'import du moteur
 user_dir.mkdir(parents=True, exist_ok=True)

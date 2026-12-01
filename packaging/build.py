@@ -2,8 +2,8 @@
 
     .venv\\Scripts\\python.exe packaging\\build.py
 
-Résultat : dist\\Assistant de revision\\ (à zipper et partager) et dist\\Assistant-de-revision-windows.zip
-Les données de chaque utilisateur (cours, index, clé) vont dans %APPDATA%\\AssistantRevision,
+Résultat : dist\\GetMyDegree\\ (à zipper et partager) et dist\\GetMyDegree-windows.zip
+Les données de chaque utilisateur (cours, index, clé) vont dans %APPDATA%\\GetMyDegree,
 pas dans le dossier de l'application.
 """
 import shutil
@@ -13,7 +13,7 @@ from pathlib import Path
 import PyInstaller.__main__
 
 ROOT = Path(__file__).resolve().parent.parent
-NAME = "Assistant de revision"
+NAME = "GetMyDegree"
 
 args = [
     str(ROOT / "appli" / "launcher.py"),
@@ -53,8 +53,8 @@ PyInstaller.__main__.run(args)
 
 folder = ROOT / "dist" / NAME
 (folder / "LISEZ-MOI.txt").write_text(
-    "Assistant de révision\n"
-    "=====================\n\n"
+    "GetMyDegree\n"
+    "===========\n\n"
     "Avant de commencer : prévois environ 7 Go de téléchargement et d'espace disque.\n"
     "- 2,3 Go pour l'outil qui lit les cours (toujours nécessaire, téléchargé à la première ouverture) ;\n"
     "- 4,7 Go pour l'assistant privé (ou 1,9 Go pour sa version légère), seulement si tu utilises le mode privé.\n"
@@ -68,11 +68,11 @@ folder = ROOT / "dist" / NAME
     "- le mode privé (gratuit, tout reste sur ton ordinateur) : l'application t'explique\n"
     "  comment installer le logiciel gratuit Ollama ;\n"
     "- ou le mode en ligne (rapide, payant) avec ta propre clé Anthropic.\n\n"
-    "Tes cours et réglages sont rangés dans %APPDATA%\\AssistantRevision.\n"
+    "Tes cours et réglages sont rangés dans %APPDATA%\\GetMyDegree.\n"
     "Si Windows affiche « Windows a protégé votre ordinateur », clique sur\n"
     "« Informations complémentaires » puis « Exécuter quand même » (l'application n'est pas signée).\n",
     encoding="utf-8",
 )
-archive = shutil.make_archive(str(ROOT / "dist" / "Assistant-de-revision-windows"), "zip", folder.parent, NAME)
+archive = shutil.make_archive(str(ROOT / "dist" / "GetMyDegree-windows"), "zip", folder.parent, NAME)
 print("Application :", folder)
 print("Archive à partager :", archive)

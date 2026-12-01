@@ -34,7 +34,7 @@ LIGHT_MODEL = "qwen2.5:3b"
 MODEL_SIZES_GB = {"qwen2.5:7b": 4.7, "qwen2.5:3b": 1.9}
 EMBEDDING_SIZE_BYTES = 2.3e9  # bge-m3, téléchargé une seule fois
 
-app = FastAPI(title="Assistant de révision")
+app = FastAPI(title="GetMyDegree")
 
 
 @app.middleware("http")

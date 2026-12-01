@@ -2,7 +2,7 @@
 
 - En développement : dans le dossier du projet (data/cours, chroma_db, .env), comme avant.
 - Dans l'application installée : le lanceur définit RAG_DATA_DIR (dossier de l'utilisateur,
-  par exemple %APPDATA%\\AssistantRevision), pour que les cours de chacun restent chez lui
+  par exemple %APPDATA%\\GetMyDegree), pour que les cours de chacun restent chez lui
   et survivent aux mises à jour de l'application.
 """
 import os

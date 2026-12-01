@@ -1,4 +1,4 @@
-/* Assistant de révision — interface.
+/* GetMyDegree — interface.
    Tout le texte visible est écrit pour quelqu'un qui ne connaît rien à l'IA :
    on parle de « mode privé » et de « mode en ligne », jamais de modèles ou d'API. */
 "use strict";
@@ -250,7 +250,7 @@ function renderSidebar() {
   $("#sidebar").innerHTML = `
     <div class="brand">
       <div class="brand-mark">${icon("book")}</div>
-      <div><div class="brand-name">Assistant de révision</div><div class="brand-sub">Réponses tirées de tes cours</div></div>
+      <div><div class="brand-name">GetMyDegree</div><div class="brand-sub">Réponses tirées de tes cours</div></div>
     </div>
     <div class="side-title">Mes cours <span class="count-pill">${st.courses.length}</span></div>
     <div class="courses">
@@ -285,7 +285,7 @@ function renderTopbar() {
     <div class="topbar-left">
       <button class="icon-btn menu-btn" data-act="toggle-side" aria-label="Afficher mes cours">${icon("menu")}</button>
       ${hasCourses ? `<nav class="tabs" role="tablist" aria-label="Que veux-tu faire ?">${tabs}</nav>`
-                   : `<div class="topbar-title">Assistant de révision</div>`}
+                   : `<div class="topbar-title">GetMyDegree</div>`}
     </div>
     <div class="row" style="flex-wrap:nowrap">
       ${S.view === "ask" && S.messages.length ? `<button class="btn btn-ghost btn-sm" data-act="new-chat" ${S.busy ? "disabled" : ""}>${icon("edit")}<span class="hide-narrow">Nouvelle conversation</span></button>` : ""}
