@@ -96,7 +96,7 @@ Le fichier complet n'est pas publié : ses réponses de référence reprennent l
 - **Exactitude non mesurée automatiquement** : les compteurs de génération détectent les refus, les citations manquantes et les citations d'une mauvaise page, mais pas une réponse citée et fausse. Il n'y a pas encore de juge automatique.
 - **Une question hors cours sur huit reçoit encore une réponse**, avec les deux modèles testés.
 - **Un seul corpus évalué** : deux cours de statistiques, 96 chunks. On peut importer d'autres cours, mais les scores ci-dessus ne s'y appliquent pas sans nouvelle mesure ; le nettoyage du texte (`FOOTER_PREFIX`, `CHAR_FIXES`) a été réglé pour ces PDF.
-- **Vitesse** : le modèle 7B met 20 à 40 secondes par réponse sur CPU, ce qui est lent pour un usage interactif.
+- **Vitesse** : le modèle 7B est lent sans carte graphique assez grande (voir « Gratuit ou payant » plus bas).
 
 ## Application de bureau (Windows)
 
@@ -107,6 +107,23 @@ Une application à télécharger, pensée pour quelqu'un qui ne connaît rien à
 - à la première ouverture, l'application télécharge l'outil qui lit les cours (`bge-m3`, environ 2,3 Go, une seule fois) avec une barre de progression ;
 - **mode privé** : l'application guide l'installation du logiciel gratuit [Ollama](https://ollama.com/download), le démarre si besoin, puis installe l'assistant (version complète 4,7 Go ou légère 1,9 Go) d'un clic ;
 - **mode en ligne** : chacun colle sa propre clé Anthropic dans les réglages (elle reste sur son ordinateur).
+
+### Gratuit ou payant : le choix à faire
+
+Aucun des deux modes n'est parfait. C'est un choix entre le prix, la vitesse et la confidentialité.
+
+| | Mode privé (Ollama) | Mode en ligne (Claude) |
+|---|---|---|
+| Prix | gratuit | payé à l'usage par chaque utilisateur, avec sa propre clé |
+| Confidentialité | tout reste sur l'ordinateur | la question et les extraits de cours sont envoyés à Anthropic |
+| Vitesse | dépend de l'ordinateur | rapide sur n'importe quel ordinateur |
+| Installation | environ 7 Go à télécharger | 2,3 Go (l'outil qui lit les cours) |
+
+**Pourquoi la vitesse du mode privé dépend tant de l'ordinateur.** L'assistant doit tenir dans la mémoire de la carte graphique pour être rapide. Mesure sur un PC portable avec une GeForce GTX 1650 (4 Go) : la version complète (4,7 Go) n'y tient pas. Elle tourne à 58 % sur le processeur et écrit environ 9 tokens (morceaux de mots) par seconde, soit 10 à 30 secondes par réponse et environ une minute par bloc de fiche. La version légère (1,9 Go) tient dans la carte et va plus vite, mais elle se trompe plus souvent (3 refus à tort contre 0 sur le lot `dev`). Sans carte graphique, tout tourne sur le processeur : c'est utilisable, mais lent.
+
+**Pourquoi l'application n'est pas livrée avec une clé.** Une clé mise dans l'application pourrait en être extraite par n'importe qui. Toute l'utilisation, la sienne et celle des autres, serait alors facturée au propriétaire de la clé, sans plafond. Offrir le mode en ligne à tous demanderait un petit serveur qui garde la clé, limite l'usage de chacun et paie l'API : un coût qui grandit avec le nombre d'utilisateurs. L'application laisse donc chacun choisir : le mode privé gratuit, ou sa propre clé.
+
+**Piste non encore réalisée.** Certains fournisseurs proposent une formule gratuite, avec un nombre limité de requêtes par jour. Chaque utilisateur pourrait y créer sa propre clé gratuite. Ce serait un mode en ligne gratuit pour les ordinateurs trop lents pour le mode privé. Avant de l'ajouter, il faudra vérifier les quotas et les conditions d'utilisation des données sur ces formules.
 
 L'application a quatre onglets :
 

@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import src.generation as gen
-from src import corpus, study
+from src import corpus, retrieval, study
 from src.paths import COURS_DIR, DATA_DIR, ENV_FILE
 from src.retrieval import CFG, get_model, indexed_sources, search
 
@@ -193,7 +193,9 @@ def status():
 
 @app.post("/api/prepare")
 def prepare():
-    return {"job": start_job("prepare", prepare_reader)}
+    # downloaded : déjà téléchargé, il ne reste qu'à le charger. L'interface s'affiche alors sans attendre ;
+    # une question posée pendant le chargement attend simplement qu'il se termine.
+    return {"job": start_job("prepare", prepare_reader), "downloaded": reader_ready()}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -329,6 +331,15 @@ def install_private(body: PullIn):
     return {"job": start_job("install", pull_model, body.model)}
 
 
+@app.post("/api/private/warmup")
+def warmup_private(body: PullIn):
+    """Charge l'assistant privé en mémoire dès l'ouverture, pour que la première question ne paie pas
+    la dizaine de secondes de chargement."""
+    if not gen.is_claude(body.model):
+        threading.Thread(target=gen.warm_up, args=(body.model,), daemon=True).start()
+    return {"ok": True}
+
+
 # ---------- questions ----------
 
 class AskIn(BaseModel):
@@ -381,7 +392,9 @@ def ask(body: AskIn):
 
     def stream():
         t0 = time.time()
-        yield event(type="status", text="Je cherche les passages utiles dans tes cours…")
+        loading = retrieval._model is None  # appli ouverte à l'instant : l'outil de lecture finit de charger
+        yield event(type="status", text="Je finis d'ouvrir tes cours (seulement juste après le lancement)…" if loading
+                    else "Je cherche les passages utiles dans tes cours…")
         with index_lock:
             hits = search(body.question, k=k)
         sources = [{"n": i, "source": h["metadata"]["source"], "name": corpus.pretty_name(h["metadata"]["source"]),

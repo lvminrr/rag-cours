@@ -112,6 +112,9 @@ def main():
     url = f"http://127.0.0.1:{port}"
     server = uvicorn.Server(uvicorn.Config(srv.app, host="127.0.0.1", port=port, log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
+    # L'outil qui lit les cours met une demi-minute à se charger : on commence tout de suite,
+    # pendant que la fenêtre s'ouvre, au lieu d'attendre que l'interface le demande.
+    srv.start_job("prepare", srv.prepare_reader)
     if not wait_until_up(url):
         sys.exit("Le serveur local n'a pas démarré.")
     instance_file().parent.mkdir(parents=True, exist_ok=True)

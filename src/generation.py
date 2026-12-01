@@ -168,6 +168,15 @@ def stream_llm(messages: list[dict], model: str | None = None, max_tokens: int =
         yield part["message"]["content"]
 
 
+def warm_up(model: str):
+    """Charge le modèle Ollama sans rien générer. Mêmes options que pour répondre : une fenêtre
+    de contexte différente obligerait Ollama à le recharger à la première question."""
+    try:
+        _ollama_client().generate(model=model, prompt="", options=OLLAMA_OPTIONS, keep_alive=OLLAMA_KEEP_ALIVE)
+    except Exception:
+        pass  # Ollama arrêté ou occupé : la première question le chargera, comme avant
+
+
 _ollama = None
 
 

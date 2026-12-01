@@ -147,10 +147,11 @@ window.addEventListener("pagehide", () => { try { navigator.sendBeacon("/api/bye
 
 async function init() {
   renderSplash("Ouverture…", "Je prépare ton assistant de révision.", null);
-  let jobId;
-  try { jobId = (await post("/api/prepare")).job; }
+  let jobId, downloaded;
+  try { ({ job: jobId, downloaded } = await post("/api/prepare")); }
   catch (e) { return renderSplashError(); }
-  while (true) {
+  // Déjà téléchargé : il se charge en arrière-plan, inutile de bloquer l'écran pendant ce temps.
+  while (!downloaded) {
     const job = await api(`/api/jobs/${jobId}`).catch(() => null);
     if (!job) return renderSplashError();
     if (job.state === "done") break;
@@ -203,6 +204,11 @@ async function refresh({ quiet = false } = {}) {
   else if (key !== S.studyKey) renderMain();
   S.studyKey = key;
   renderComposer();
+  // Mode privé prêt : on charge l'assistant tout de suite (une fois par version choisie).
+  if (S.mode === "private" && modeReady() && S.warmed !== privateModel()) {
+    S.warmed = privateModel();
+    post("/api/private/warmup", { model: S.warmed }).catch(() => {});
+  }
 }
 
 async function loadExamples() {

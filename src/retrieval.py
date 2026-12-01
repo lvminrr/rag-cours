@@ -1,11 +1,11 @@
 import math
 import re
+import threading
 import unicodedata
 from collections import Counter
 from pathlib import Path
 
 import chromadb
-from sentence_transformers import SentenceTransformer
 
 from src.paths import DB_DIR as _DB_PATH
 
@@ -33,11 +33,21 @@ _collection = None
 _bm25 = None
 
 
-def get_model() -> SentenceTransformer:
+_model_lock = threading.Lock()
+
+
+def get_model():
+    """Charge l'outil qui lit les cours une seule fois, même si plusieurs demandes arrivent en même temps.
+
+    sentence_transformers est importé ici et non en haut du fichier : son import prend 20 à 50 secondes,
+    ce qui retardait l'ouverture de la fenêtre de l'application."""
     global _model
-    if _model is None:
-        _model = SentenceTransformer(CFG["name"])
-        _model.max_seq_length = CFG["max_len"]
+    with _model_lock:
+        if _model is None:
+            from sentence_transformers import SentenceTransformer
+            model = SentenceTransformer(CFG["name"])
+            model.max_seq_length = CFG["max_len"]
+            _model = model
     return _model
 
 
