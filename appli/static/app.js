@@ -470,7 +470,9 @@ function md(text, { source = null, cites = true } = {}) {
     let h = esc(s)
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
       .replace(/`([^`]+)`/g, "<code>$1</code>");
-    if (cites) h = h.replace(/\[(\d+)\]/g, '<button class="cite" data-act="cite" data-n="$1" title="Voir la page">$1</button>');
+    // [1] mais aussi [1, 2] : le modèle regroupe parfois ses citations.
+    if (cites) h = h.replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (_, list) => list.split(/\s*,\s*/).map((n) =>
+      `<button class="cite" data-act="cite" data-n="${n}" title="Voir la page">${n}</button>`).join(""));
     if (source) {
       h = h.replace(/\(p\.\s?(\d+)(?:\s?[–-]\s?(\d+))?\)/g, (_, a, b) =>
         `<button class="pref" data-act="page" data-file="${esc(source)}" data-p="${a}" title="Voir la page ${a} du cours">p.&nbsp;${a}${b ? "–" + b : ""}</button>`);

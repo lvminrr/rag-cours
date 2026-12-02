@@ -1,0 +1,8 @@
+date,label,cas,dans_la_fourchette,ecart_moyen,contradictions,trop_indulgent,trop_severe
+2026-12-02 11:55,notation-v1,16,11,0.158,2,5,0
+2026-12-02 12:01,notation-v2,16,11,0.18,0,0,5
+2026-12-02 12:11,notation-v3,16,13,0.106,0,1,2
+2026-12-02 12:26,notation-v4,18,18,0.078,3,0,0
+2026-12-02 13:01,notation-v5,18,18,0.078,0,0,0
+2026-12-02 13:11,notation-v6,18,17,0.09,0,0,1
+2026-12-02 13:35,notation-v6-final,19,18,0.091,0,0,1

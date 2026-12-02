@@ -135,6 +135,10 @@ L'application a quatre onglets :
 
 Fiches et examens sont créés à partir du texte des pages choisies, jamais de la mémoire du modèle (`src/study.py`). Le cours est découpé en blocs de quelques pages pour tenir dans la fenêtre de contexte d'un petit modèle local ; en mode privé, compter environ une minute par bloc. La durée estimée (nombre de blocs × durée mesurée d'un appel) est affichée avant de lancer.
 
+**Correction des devoirs.** Le barème de chaque question est une liste de faits précis (« La phase claire produit de l'ATP et du NADPH »), pas des thèmes (« Description de la phase claire ») : un thème laissait passer une réponse vague. Le modèle vérifie les critères un par un et doit recopier le passage de la copie qui remplit chacun ; un « oui » sans passage retrouvé dans la copie ne compte pas, et un critère dont aucun mot propre (« CO₂ », « plateau ») n'apparaît dans la copie vaut au plus la moitié des points. Le programme calcule la note, et la remarque de marge est construite à partir de ces verdicts, pour qu'elle ne puisse pas les contredire. Mesure sur des copies de qualité connue (`eval/eval_grading.py`, résultats dans `eval/results_grading.csv`) : la version d'origine notait 11 copies sur 16 dans la bonne fourchette, toutes ses erreurs en trop indulgent (3,5/4 pour une réponse qui oubliait la moitié du barème), et 2 remarques reprochaient un oubli à une note pleine. La version actuelle en note 18 sur 19 dans la fourchette (écart moyen 0,09 contre 0,16), sans contradiction ; la seule erreur est trop sévère (2/4 au lieu de 2,5 à 3,5). Limite connue : le modèle local reconnaît mal certains synonymes (« quantité de CO2 » pour « concentration en CO₂ ») et peut se tromper sur un critère isolé, même quand la note d'ensemble est juste. En contrepartie, la correction fait un appel par critère : environ 1 minute pour un devoir de deux questions en mode privé.
+
+Les QCM écartent les questions dont une proposition est « toutes les réponses » ou « aucune » : interdites par la consigne, le modèle local en écrivait quand même, et la bonne réponse indiquée devenait fausse.
+
 Les cours, l'index, la clé et la mémoire de l'interface (fiches, résultats, erreurs à revoir, réglages, dans `memoire/`) de chaque utilisateur sont rangés dans `%APPDATA%\GetMyDegree`, pas dans le dossier de l'application. La mémoire ne peut pas rester dans le navigateur : le port local change à chaque lancement, et chaque port compte pour lui comme un site différent. Un cours retiré part dans une corbeille et peut être remis avec « Annuler ».
 
 Fermer la fenêtre ferme l'application ; un double-clic sur l'application déjà ouverte rouvre simplement sa fenêtre (une seule copie à la fois, pour ne pas abîmer l'index).
@@ -177,6 +181,7 @@ python eval/eval_generation.py --llm claude-opus-5-5 --label claude-opus   # né
 python eval/show_problems.py eval/ma-version.md         # relire les réponses signalées
 python eval/eval_study.py --file "mon cours.pdf" --ranges 3-10 11-20 --label ma-version   # qualité des QCM
 python eval/eval_cards.py --file "mon cours.pdf" --ranges 3-10 11-20 --label ma-version   # qualité des cartes
+python eval/eval_grading.py --label ma-version                                             # justesse des notes de devoir
 ```
 
 Les résultats sont ajoutés à `eval/results.csv` (recherche) `eval/results_generation.csv` (génération) et `eval/results_study.csv` (QCM) et `eval/results_cards.csv` (cartes).
@@ -204,6 +209,7 @@ eval/
   show_problems.py      affiche les réponses signalées
   eval_study.py         contrôles automatiques des QCM générés (explication recopiée, bonne réponse trop longue, doublons, généralités hors cours)
   eval_cards.py         contrôles automatiques des cartes mémoire (réponse dans la question, verso trop long, sans page)
+  eval_grading.py       notes de devoir comparées à la fourchette attendue, sur des copies de qualité connue
 main.py           boucle de questions en ligne de commande
 rebuild_index.py  reconstruit l'index
 ```

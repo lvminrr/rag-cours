@@ -8,6 +8,7 @@ dans sa fenêtre de contexte, et la progression peut être affichée bloc par bl
 import json
 import random
 import re
+import unicodedata
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
@@ -264,6 +265,12 @@ def _norm(text: str) -> str:
     return " ".join(re.sub(r"[^\w ]+", " ", text.lower()).split())
 
 
+# « Toutes les réponses sont correctes », « aucune de ces propositions » : interdits par la consigne,
+# mais le modèle local en écrit quand même, et la « bonne » réponse indiquée devient alors fausse.
+CATCH_ALL = re.compile(r"\b(toutes? (les|ces) (réponses|propositions)|aucune (des |de ces )?(réponses|propositions)"
+                       r"|tout(es)? (est|sont) (correct|juste|vrai)|all of the above|none of the above)", re.I)
+
+
 def _too_close(question: str, others: list[dict]) -> bool:
     """Vrai si la question reprend presque mot pour mot une question déjà posée."""
     q = _norm(question)
@@ -302,6 +309,8 @@ def make_qcm(filename: str, count=10, difficulty="moyen", start=None, end=None, 
                 continue  # question mal formée : on l'écarte plutôt que d'afficher n'importe quoi
             if len({_norm(c) for c in choices}) < 4 or _too_close(q["question"], questions):
                 continue  # propositions en double, ou question déjà posée
+            if any(CATCH_ALL.search(c) for c in choices):
+                continue  # « toutes les réponses » : la correction serait fausse ou ambiguë
             order = list(range(4))
             random.shuffle(order)  # les modèles mettent souvent la bonne réponse en premier
             questions.append({
@@ -325,7 +334,9 @@ HOMEWORK_SYSTEM = """Tu es un enseignant. Tu rédiges un devoir à partir d'un c
 - Rédige en français (garde les termes techniques du cours).
 - "points" : barème de la question (de 2 à 6 points).
 - "corrige" : la réponse attendue, complète, tirée du cours.
-- "criteres" : 2 à 4 éléments précis que la copie doit contenir pour avoir tous les points.
+- "criteres" : 2 à 4 faits précis et vérifiables, tirés du corrigé, que la copie doit contenir pour avoir
+  tous les points. Chaque critère est une affirmation complète (« La phase claire produit de l'ATP et du NADPH »),
+  jamais un thème (« Description de la phase claire ») : un thème laisse passer une réponse vague.
 - "page" : le numéro de la page du cours où se trouve la réponse.
 Réponds UNIQUEMENT avec ce JSON :
 {"questions": [{"question": "...", "points": 4, "corrige": "...", "criteres": ["...", "..."], "page": 12}]}"""
@@ -363,53 +374,148 @@ def make_homework(filename: str, count=4, difficulty="moyen", start=None, end=No
     return questions
 
 
-GRADE_SYSTEM = """Tu es un enseignant. Tu corriges la réponse d'un élève, critère par critère.
-Pour chaque critère de la liste, dis s'il est rempli par la réponse de l'élève :
-- "oui" : l'idée est présente et juste, même dite avec d'autres mots ;
-- "partiel" : l'idée est présente mais incomplète ou imprécise ;
-- "non" : l'idée est absente ou fausse.
-Juge uniquement les critères donnés, dans le même ordre, sans en ajouter.
-"commentaire" : 1 à 3 phrases adressées directement à l'élève, en le tutoyant (« tu as… », « il te manque… ») :
-ce qui est juste, puis ce qui manque ou est faux. Jamais « l'élève » ni de phrase impersonnelle.
-Exemple de commentaire : "Tu as bien expliqué l'idée principale. Il te manque l'exemple du cours et la différence avec la notion voisine."
-Réponds UNIQUEMENT avec ce JSON :
-{"criteres": ["oui", "partiel", "non"], "commentaire": "..."}"""
+CRITERION_SYSTEM = """Tu es un enseignant juste. Tu vérifies UN critère de correction dans la réponse d'un élève.
+1. "extrait" : recopie mot pour mot le passage de la RÉPONSE DE L'ÉLÈVE qui exprime l'idée du critère, ou "" s'il n'y en a pas.
+2. "verdict" :
+   - "oui" : l'extrait exprime toute l'idée du critère, même avec d'autres mots ou des synonymes
+     (« quantité de CO2 » vaut « concentration en CO₂ », « capte la lumière » vaut « utilise l'énergie lumineuse ») ;
+   - "partiel" : l'extrait n'en exprime qu'une partie ;
+   - "non" : extrait vide, ou idée fausse.
+Ne juge que ce que l'élève a écrit : ne complète jamais sa réponse avec ce qu'il voulait sans doute dire.
+Exemple : critère « La mitochondrie produit l'énergie de la cellule », réponse « c'est la mitochondrie qui fournit
+l'énergie, comme une centrale » → {"extrait": "c'est la mitochondrie qui fournit l'énergie", "verdict": "oui"}
+Réponds UNIQUEMENT avec ce JSON : {"extrait": "...", "verdict": "oui"}"""
 
 CRITERION_VALUE = {"oui": 1.0, "partiel": 0.5}
 
 
+def _words(text: str) -> list[str]:
+    """Mots sans accents ni indices : « CO₂ » et « CO2 », « été » et « ete » se valent."""
+    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text.lower()))
+    return re.findall(r"\w+", "".join(ch for ch in text if not unicodedata.combining(ch)))
+
+
+def _in_copy(extract: str, answer: str) -> float:
+    """Part des mots de l'extrait que l'on retrouve dans la copie (1 = recopié, 0 = inventé)."""
+    words = [w for w in _words(extract) if len(w) > 2 or w.isdigit()]
+    if not words:
+        return 0.0
+    copy = set(_words(answer))
+    return sum(w in copy for w in words) / len(words)
+
+
+_FILLER = set("les des une est sont peut peuvent pour par avec dans sur qui que quoi elle elles ils leur leurs aux "
+              "cette ces son ses plus moins entre comme mais donc car tout tous toute toutes devenir etre avoir fait "
+              "faire bien tres aussi "
+              # mots de consigne : « Description de… », « Conclusion sur… » ne disent rien du contenu attendu
+              "description decrire conclusion relation explication expliquer mention mentionner definition definir "
+              "role exemple lien notion idee presence identification identifier comparaison comparer "
+              "importance precision deux trois quatre".split())
+
+
+def _stem(word: str) -> str:
+    return word[:4]   # « augmente » et « augmenter », « lumineuse » et « lumière » se valent
+
+
+def _key_words(criterion: str, question: str) -> set[str]:
+    """Mots propres au critère : ni dans la question, ni des mots outils (« CO2 », « plateau », « température »…)."""
+    asked = {_stem(w) for w in _words(question)}
+    return {_stem(w) for w in _words(criterion)
+            if (len(w) > 3 or w.isalnum() and any(ch.isdigit() for ch in w)) and w not in _FILLER
+            and _stem(w) not in asked}
+
+
+def _mentions(criterion: str, question: str, answer: str) -> bool:
+    """Faux si la copie ne contient aucun des mots propres au critère : il ne peut alors pas être rempli en entier.
+    Le modèle validait sinon un critère en citant une phrase juste de la copie, mais qui parlait d'autre chose
+    (« la lumière et la température » pour « la concentration en CO₂ »)."""
+    keys = _key_words(criterion, question)
+    return not keys or bool(keys & {_stem(w) for w in _words(answer)})
+
+
+def _criterion_value(judged, answer: str) -> float:
+    """Points d'un critère (1, 0,5 ou 0). Le modèle doit citer la copie : un « oui » sans passage de la copie
+    pour le prouver ne compte pas. C'est ce qui empêchait la note pleine pour une réponse vague."""
+    if isinstance(judged, dict):
+        verdict = str(judged.get("verdict", "")).strip().lower()
+        extract = str(judged.get("extrait", "")).strip()
+    else:  # ancien format : le verdict seul
+        verdict, extract = str(judged).strip().lower(), None
+    value = next((x for k, x in CRITERION_VALUE.items() if verdict.startswith(k)), 0.0)
+    if extract is None:
+        return value
+    found = _in_copy(extract, answer)
+    if found < 0.3:
+        return 0.0                 # rien dans la copie (ou passage inventé) : critère non rempli
+    if found < 0.6:
+        return min(value, 0.5)     # passage reformulé ou inventé en partie : au mieux partiel
+    return value
+
+
+def _point(text: str) -> str:
+    """Critère mis en minuscule pour s'insérer dans une phrase (« L'ATP… » → « l'ATP… », mais « ATP » reste « ATP »)."""
+    text = text.strip().rstrip(".")
+    second = text[1:2]
+    return text[:1].lower() + text[1:] if not second or second.islower() or second in "'’ " else text
+
+
+def _comment(criteria: list[str], values: list[float]) -> str:
+    """Remarque de marge écrite à partir des verdicts eux-mêmes : elle ne peut pas les contredire
+    (rédigée par le modèle, elle reprochait des oublis à une copie complète, ou félicitait pour un point absent)."""
+    good = [_point(c) for c, x in zip(criteria, values) if x == 1.0]
+    half = [_point(c) for c, x in zip(criteria, values) if x == 0.5]
+    miss = [_point(c) for c, x in zip(criteria, values) if x == 0.0]
+    if not half and not miss:
+        return "Très bien : ta réponse contient tout ce qui était attendu."
+    parts = []
+    if good:
+        parts.append("Bien vu : " + " ; ".join(good) + ".")
+    if half:
+        parts.append("À préciser : " + " ; ".join(half) + ".")
+    if miss:
+        parts.append("Il te manque : " + " ; ".join(miss) + ".")
+    return " ".join(parts)
+
+
 def grade_homework(filename: str, questions: list[dict], answers: list[str], model=None, on_progress=None) -> dict:
-    """Corrige une copie. Le modèle juge chaque critère (oui / partiel / non) et le programme
-    calcule la note : un petit modèle note mal directement (il a donné 2,5/4 au corrigé lui-même),
-    mais vérifie bien la présence d'une idée."""
+    """Corrige une copie. Le modèle juge les critères UN PAR UN (oui / partiel / non, avec le passage de la copie
+    qui le prouve) et le programme calcule la note. Un petit modèle note mal directement (il a donné 2,5/4 au
+    corrigé lui-même), et juge mal plusieurs critères à la fois (il en oubliait, ou déclarait absent ce que la
+    copie disait). La remarque est construite à partir des verdicts : elle ne peut pas les contredire."""
     results = []
-    for i, (q, answer) in enumerate(zip(questions, answers)):
-        if on_progress:
-            on_progress(i, len(questions))
+    steps = sum(len(q["criteria"] or [q["expected"]]) for q in questions) or 1
+    done = 0
+    for q, answer in zip(questions, answers):
         answer = (answer or "").strip()
         criteria = q["criteria"] or [q["expected"]]
         if not answer:
             results.append({"score": 0, "max": q["points"], "feedback": "Pas de réponse.", "missing": criteria})
+            done += len(criteria)
             continue
-        listing = "\n".join(f"{n}. {c}" for n, c in enumerate(criteria, start=1))
-        user = (f"Question : {q['question']}\n\n"
-                f"Corrigé : {q['expected']}\n\n"
-                f"Critères ({len(criteria)}) :\n{listing}\n\n"
-                f"Réponse de l'élève :\n{answer[:3000]}")
-        data = ask_json(GRADE_SYSTEM, user, model, max_tokens=800)
-        verdicts = data.get("criteres", []) if isinstance(data, dict) else data
-        verdicts = [str(v).strip().lower() for v in verdicts][:len(criteria)]
-        verdicts += ["non"] * (len(criteria) - len(verdicts))
-        values = [next((x for k, x in CRITERION_VALUE.items() if v.startswith(k)), 0.0) for v in verdicts]
+        values = []
+        for c in criteria:
+            if on_progress:
+                on_progress(done, steps)
+            user = (f"Question : {q['question']}\n\nCorrigé (pour t'aider à comprendre le critère) : {q['expected']}\n\n"
+                    f"Critère à vérifier : {c}\n\nRéponse de l'élève :\n{answer[:3000]}")
+            try:
+                value = _criterion_value(ask_json(CRITERION_SYSTEM, user, model, max_tokens=400), answer)
+            except ValueError:
+                value = 0.0
+            if not _mentions(c, q["question"], answer):
+                value = min(value, 0.5)   # aucun mot propre au critère dans la copie : au mieux partiel
+            values.append(value)
+            done += 1
         score = round(q["points"] * sum(values) / len(criteria) * 2) / 2
+        comment = _comment(criteria, values)
         results.append({
             "score": score,
             "max": q["points"],
-            "feedback": str(data.get("commentaire", "") if isinstance(data, dict) else "").strip(),
+            "feedback": comment,
             "missing": [c + (" (incomplet)" if x == 0.5 else "") for c, x in zip(criteria, values) if x < 1][:4],
         })
     if on_progress:
-        on_progress(len(questions), len(questions))
+        on_progress(steps, steps)
     total, maximum = sum(r["score"] for r in results), sum(r["max"] for r in results)
     return {"items": results, "total": total, "max": maximum,
             "on20": round(total / maximum * 20 * 2) / 2 if maximum else 0}

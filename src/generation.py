@@ -190,7 +190,9 @@ def _ollama_client():
 
 def extract_cited(text: str, hits: list[dict]) -> list[dict]:
     """Retrouve les passages réellement cités dans la réponse ([1], [2]...)."""
-    numbers = sorted({int(n) for n in re.findall(r"\[(\d+)\]", text)})
+    # [1] mais aussi [1, 2] : le modèle regroupe parfois ses citations.
+    groups = re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", text)
+    numbers = sorted({int(n) for g in groups for n in re.split(r"\s*,\s*", g)})
     return [hits[n - 1] for n in numbers if 1 <= n <= len(hits)]
 
 

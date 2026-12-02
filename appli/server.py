@@ -583,7 +583,7 @@ def grade(body: GradeIn):
     def run(job):
         def on_progress(done, total):
             job["progress"] = done / total
-            job["message"] = f"Question {min(done + 1, total)} sur {total}"
+            job["message"] = f"Point {min(done + 1, total)} sur {total} du barème"   # un appel par critère
         return study_job(job, body.mode, lambda: study.grade_homework(
             body.file, body.questions, body.answers, model=model, on_progress=on_progress))
 
